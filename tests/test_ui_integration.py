@@ -1,0 +1,767 @@
+"""Tests de la interfaz: que la ventana monta, reacciona y no miente.
+
+Se ejecutan con el backend ``offscreen`` de Qt, así que funcionan en un servidor
+de integración continua sin pantalla. No comprueban el aspecto (para eso están
+las capturas), sino el comportamiento: que el rectángulo del lienzo coincide con
+el del motor de colocación, que deshacer devuelve el sello a su sitio y que el
+lote actualiza los estados de la lista.
+
+El test más valioso del archivo es
+``test_canvas_rect_matches_the_placement_engine``: si el item del lienzo y
+``PlacementEngine`` discrepasen, la previsualización estaria engañando al
+usuario.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+# Qt debe estar en modo sin pantalla antes de importar cualquier cosa de PySide6.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+pytest.importorskip("PySide6")
+
+from PySide6.QtCore import QThreadPool                          # noqa: E402
+from PySide6.QtWidgets import QApplication                      # noqa: E402
+
+from stamper.core.batch import ItemStatus                        # noqa: E402
+from stamper.core.models import (Anchor, ImageElement, PositionMode,   # noqa: E402
+                                 TextElement)
+from stamper.core.pages import PageScope, PageSelection          # noqa: E402
+from stamper.core.placement import PlacementEngine               # noqa: E402
+from stamper.core.units import Unit, mm_to_pt, pt_to_mm          # noqa: E402
+from stamper.services import paths as app_paths                  # noqa: E402
+
+from conftest import make_marker, make_pdf                       # noqa: E402
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    from stamper.ui import theme
+    app = QApplication.instance() or QApplication([])
+    theme.apply_theme(app, "light")
+    yield app
+
+
+@pytest.fixture
+def workspace(tmp_path, monkeypatch):
+    """Carpeta de datos aislada y material de prueba."""
+    monkeypatch.setenv(app_paths.ENV_OVERRIDE, str(tmp_path / "datos-app"))
+    app_paths.reset_cache()
+
+    sources = tmp_path / "entrada"
+    output = tmp_path / "salida"
+    sources.mkdir()
+    output.mkdir()
+    documents = [make_pdf(sources / f"contrato{n}.pdf", pages=2) for n in range(1, 5)]
+    (sources / "roto.pdf").write_bytes(b"esto no es un pdf")
+    marker = make_marker(tmp_path / "firma.png")
+
+    yield {"sources": sources, "output": output, "documents": documents,
+           "marker": marker, "broken": sources / "roto.pdf"}
+    app_paths.reset_cache()
+
+
+@pytest.fixture
+def window(qapp, workspace):
+    from stamper.ui.controller import AppController
+    from stamper.ui.main_window import MainWindow
+
+    controller = AppController()
+    win = MainWindow(controller)
+    win.show()
+    yield win
+    win.close()
+
+
+def pump(qapp, rounds: int = 30, wait_ms: int = 2500) -> None:
+    """Deja avanzar los hilos de fondo y el bucle de eventos."""
+    QThreadPool.globalInstance().waitForDone(wait_ms)
+    for _ in range(rounds):
+        qapp.processEvents()
+        time.sleep(0.005)
+
+
+def wait_for(qapp, predicate, timeout: float = 20.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        qapp.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Arranque
+# ---------------------------------------------------------------------------
+def test_window_starts_empty_and_says_what_to_do(window):
+    assert window.canvas_stack.currentIndex() == 0        # estado vacío
+    assert not window.process_button.isEnabled()
+    assert "documentos" in window.status_label.text().lower()
+
+
+def test_adding_documents_fills_the_list_and_reads_metadata(qapp, window, workspace):
+    controller = window.controller
+    controller.add_paths([str(workspace["sources"])])
+    assert controller.documents.rowCount() == 5           # 4 válidos + 1 roto
+
+    assert wait_for(qapp, lambda: all(
+        entry.info is not None or entry.metadata_error
+        for entry in controller.documents.entries))
+
+    usable = controller.documents.usable_paths()
+    assert len(usable) == 4
+    broken = next(e for e in controller.documents.entries
+                  if e.path.name == "roto.pdf")
+    assert broken.metadata_error
+    assert not broken.is_usable()
+    # El documento roto se marca, pero no impide trabajar con el resto.
+    assert "2 pag." in next(e for e in controller.documents.entries
+                            if e.is_usable()).subtitle()
+
+
+def test_selecting_a_document_shows_the_page(qapp, window, workspace):
+    controller = window.controller
+    controller.add_paths([str(workspace["sources"])])
+    wait_for(qapp, lambda: len(controller.documents.usable_paths()) == 4)
+    window.documents_panel.select_row(0)
+    pump(qapp)
+
+    assert window.canvas_stack.currentIndex() == 1
+    assert "Página 1 de 2" in window.page_label.text()
+    assert "A4" in window.page_info_label.text()
+    assert window.page_view.source is not None
+
+
+# ---------------------------------------------------------------------------
+# El invariante que importa
+# ---------------------------------------------------------------------------
+def test_canvas_rect_matches_the_placement_engine(qapp, window, workspace):
+    """El rectángulo del lienzo y el del motor tienen que ser el mismo.
+
+    Si no lo fueran, lo que el usuario ve no sería lo que se va a escribir.
+    """
+    controller = window.controller
+    controller.add_paths([str(workspace["documents"][0])])
+    wait_for(qapp, lambda: controller.documents.usable_paths())
+    window.documents_panel.select_row(0)
+    pump(qapp)
+
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.apply_stamp(stamps[0])
+    pump(qapp)
+
+    element = controller.elements[0]
+    item = window.page_view.page_scene.item_for(element.id)
+    assert item is not None
+
+    expected = PlacementEngine.resolve(element.placement,
+                                       controller.page_geometry(),
+                                       controller.natural_aspect(element))
+    assert item.current_rect().rounded(3) == expected.rounded(3)
+
+    # Y sigue coincidiendo después de mover el elemento.
+    moved = expected.moved(-mm_to_pt(20.0), -mm_to_pt(15.0))
+    controller.commit_placement(
+        element.id,
+        PlacementEngine.apply_rect(element.placement, moved,
+                                   controller.page_geometry()))
+    pump(qapp)
+    item = window.page_view.page_scene.item_for(element.id)
+    again = PlacementEngine.resolve(controller.element(element.id).placement,
+                                    controller.page_geometry(),
+                                    controller.natural_aspect(element))
+    assert item.current_rect().rounded(3) == again.rounded(3)
+    assert again.x == pytest.approx(moved.x, abs=0.01)
+
+
+def test_zoom_does_not_change_the_stored_position(qapp, window, workspace):
+    """Cambiar el zoom no puede mover el sello ni un punto."""
+    controller = window.controller
+    controller.add_paths([str(workspace["documents"][0])])
+    wait_for(qapp, lambda: controller.documents.usable_paths())
+    window.documents_panel.select_row(0)
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.apply_stamp(stamps[0])
+    pump(qapp)
+
+    element = controller.elements[0]
+    before = PlacementEngine.resolve(element.placement,
+                                     controller.page_geometry(),
+                                     controller.natural_aspect(element))
+    for zoom in (0.25, 1.0, 3.0, 0.5):
+        window.page_view.set_zoom(zoom)
+        pump(qapp, rounds=6)
+    after = PlacementEngine.resolve(controller.element(element.id).placement,
+                                    controller.page_geometry(),
+                                    controller.natural_aspect(element))
+    assert after.rounded(6) == before.rounded(6)
+    item = window.page_view.page_scene.item_for(element.id)
+    assert item.current_rect().rounded(3) == after.rounded(3)
+
+
+# ---------------------------------------------------------------------------
+# Elementos e inspector
+# ---------------------------------------------------------------------------
+def test_elements_panel_reflects_the_layers(qapp, window, workspace):
+    controller = window.controller
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.apply_stamp(stamps[0])
+    controller.add_text_element()
+    pump(qapp)
+
+    assert window.elements_panel.list.count() == 2
+    # La capa de arriba se muestra en la primera fila.
+    assert window.elements_panel.list.item(0).text() == controller.elements[-1].name
+
+    controller.toggle_element(controller.elements[0].id, False)
+    pump(qapp)
+    assert not controller.element(controller.elements[0].id).enabled
+    assert len(controller.active_elements) == 1
+
+
+def test_inspector_shows_measurements_in_millimetres(qapp, window, workspace):
+    controller = window.controller
+    controller.add_paths([str(workspace["documents"][0])])
+    wait_for(qapp, lambda: controller.documents.usable_paths())
+    window.documents_panel.select_row(0)
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.apply_stamp(stamps[0])
+    pump(qapp)
+
+    inspector = window.inspector_panel
+    assert inspector._width.value_pt() == pytest.approx(
+        controller.elements[0].placement.width, abs=0.2)
+    assert "mm" in inspector._width.suffix()
+
+    window._apply_unit(Unit.CM)
+    pump(qapp)
+    assert "cm" in inspector._width.suffix()
+    # Cambiar de unidad no cambia la medida real.
+    assert inspector._width.value_pt() == pytest.approx(
+        controller.elements[0].placement.width, abs=0.2)
+    window._apply_unit(Unit.MM)
+
+
+def test_anchor_mode_shows_the_right_margin_labels(qapp, window, workspace):
+    from stamper.core.placement import PlacementEngine as PE
+    controller = window.controller
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.apply_stamp(stamps[0])
+    pump(qapp)
+
+    element = controller.elements[0]
+    placement = element.placement.copy()
+    placement.position_mode = PositionMode.ANCHOR
+    placement.anchor = Anchor.BOTTOM_RIGHT
+    controller.commit_placement(element.id, placement)
+    pump(qapp)
+
+    from stamper.ui.widgets import FieldLabel
+    label = window.inspector_panel._margin_x_label.findChild(FieldLabel)
+    assert label.text() == "Margen derecho"
+
+
+def test_undo_and_redo_restore_the_position(qapp, window, workspace):
+    controller = window.controller
+    controller.add_paths([str(workspace["documents"][0])])
+    wait_for(qapp, lambda: controller.documents.usable_paths())
+    window.documents_panel.select_row(0)
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.apply_stamp(stamps[0])
+    pump(qapp)
+
+    element_id = controller.elements[0].id
+    geometry = controller.page_geometry()
+    original = PlacementEngine.resolve(controller.element(element_id).placement,
+                                       geometry,
+                                       controller.natural_aspect(
+                                           controller.element(element_id)))
+
+    controller.nudge_element(element_id, mm_to_pt(10.0), mm_to_pt(10.0))
+    pump(qapp)
+    moved = PlacementEngine.resolve(controller.element(element_id).placement,
+                                    geometry, None)
+    assert moved.x > original.x
+
+    controller.undo_stack.undo()
+    pump(qapp)
+    restored = PlacementEngine.resolve(controller.element(element_id).placement,
+                                       geometry, None)
+    assert restored.x == pytest.approx(original.x, abs=0.01)
+    assert restored.y == pytest.approx(original.y, abs=0.01)
+
+    controller.undo_stack.redo()
+    pump(qapp)
+    assert PlacementEngine.resolve(
+        controller.element(element_id).placement, geometry, None
+    ).x == pytest.approx(moved.x, abs=0.01)
+
+
+def test_deleting_and_undoing_brings_the_element_back(qapp, window, workspace):
+    controller = window.controller
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.apply_stamp(stamps[0])
+    pump(qapp)
+    element_id = controller.elements[0].id
+
+    controller.remove_element(element_id)
+    pump(qapp)
+    assert controller.elements == []
+    assert window.page_view.page_scene.item_for(element_id) is None
+
+    controller.undo_stack.undo()
+    pump(qapp)
+    assert len(controller.elements) == 1
+    assert window.page_view.page_scene.item_for(element_id) is not None
+
+
+# ---------------------------------------------------------------------------
+# Salida y comprobaciones previas
+# ---------------------------------------------------------------------------
+def test_action_button_says_how_many_and_only_waits_for_real_blockers(
+        qapp, window, workspace):
+    """El botón se apaga solo por lo que el usuario tiene que resolver.
+
+    La carpeta de destino NO lo bloquea: se pregunta al pulsar. Tener el botón
+    apagado por eso era lo que hacía que la aplicación pareciera estropeada.
+    """
+    controller = window.controller
+    controller.add_paths([str(workspace["sources"])])
+    wait_for(qapp, lambda: len(controller.documents.usable_paths()) == 4)
+    assert not window.process_button.isEnabled()          # aún sin elementos
+    assert "firma" in window.status_label.text().lower()
+
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.apply_stamp(stamps[0])
+    pump(qapp)
+
+    # Ya se puede pulsar aunque no haya carpeta, y se avisa de que se pedirá.
+    assert controller.needs_output_folder()
+    assert window.process_button.isEnabled()
+    assert window.process_button.text() == "Firmar y exportar 4 PDFs"
+    assert "carpeta" in window.status_label.text().lower()
+
+    controller.set_output_folder(str(workspace["output"]))
+    pump(qapp)
+    assert not controller.needs_output_folder()
+    assert window.process_button.isEnabled()
+    assert "no se modifican" in window.status_label.text()
+
+
+def test_action_button_is_blocked_only_by_missing_documents_or_elements(
+        qapp, window, workspace):
+    controller = window.controller
+    assert not window.process_button.isEnabled()
+    assert controller.blocking_problems()
+
+    controller.add_paths([str(workspace["documents"][0])])
+    wait_for(qapp, lambda: controller.documents.usable_paths())
+    assert not window.process_button.isEnabled()          # falta el elemento
+
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.apply_stamp(stamps[0])
+    pump(qapp)
+    assert controller.blocking_problems() == []
+    assert window.process_button.isEnabled()
+
+    # Un elemento de texto vacío si es un bloqueo real.
+    text = controller.add_text_element()
+    controller.update_text(text.id, "   ")
+    pump(qapp)
+    assert controller.blocking_problems()
+    assert not window.process_button.isEnabled()
+
+
+def test_output_panel_previews_the_generated_name(qapp, window, workspace):
+    controller = window.controller
+    controller.add_paths([str(workspace["documents"][0])])
+    wait_for(qapp, lambda: controller.documents.usable_paths())
+    window.documents_panel.select_row(0)
+    controller.set_output_folder(str(workspace["output"]))
+    window.output_panel.set_config(controller.output)
+    window.output_panel.set_sample_source(workspace["documents"][0])
+    pump(qapp)
+    assert "contrato1_firmado.pdf" in window.output_panel._preview.text()
+
+
+def test_apply_to_all_reports_without_changing_anything(qapp, window, workspace):
+    controller = window.controller
+    controller.add_paths([str(workspace["sources"])])
+    wait_for(qapp, lambda: len(controller.documents.usable_paths()) == 4)
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.apply_stamp(stamps[0])
+    pump(qapp)
+
+    summary = controller.validate_all_documents()
+    assert "4 documentos" in summary
+    assert "encajan correctamente" in summary
+    # No ha tocado ningún archivo.
+    assert list(workspace["output"].glob("*.pdf")) == []
+
+
+def test_overflow_is_reported_in_the_status_strip(qapp, window, workspace):
+    controller = window.controller
+    controller.add_paths([str(workspace["documents"][0])])
+    wait_for(qapp, lambda: controller.documents.usable_paths())
+    window.documents_panel.select_row(0)
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.apply_stamp(stamps[0])
+    pump(qapp)
+
+    element = controller.elements[0]
+    placement = element.placement.copy()
+    placement.position_mode = PositionMode.RELATIVE
+    placement.rel_x = 0.99
+    placement.rel_y = 0.99
+    controller.commit_placement(element.id, placement)
+    pump(qapp)
+    assert "sobresale" in window.geometry_label.text()
+
+
+# ---------------------------------------------------------------------------
+# Lote completo desde la interfaz
+# ---------------------------------------------------------------------------
+def test_full_batch_from_the_interface(qapp, window, workspace):
+    controller = window.controller
+    controller.add_paths([str(workspace["sources"])])
+    wait_for(qapp, lambda: len(controller.documents.usable_paths()) == 4)
+
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.apply_stamp(stamps[0])
+    text = controller.add_text_element()
+    controller.update_text(text.id, "Firmado el {date}")
+    controller.set_output_folder(str(workspace["output"]))
+    pump(qapp)
+
+    reports = []
+    controller.batch_finished.connect(reports.append)
+    assert controller.start_batch()
+    assert window.progress_panel.isVisible()
+
+    assert wait_for(qapp, lambda: bool(reports), timeout=60.0)
+    report = reports[0]
+
+    assert len(report.succeeded) == 4
+    assert not report.failed
+    assert len(list(workspace["output"].glob("*.pdf"))) == 4
+
+    # La lista refleja el resultado.
+    statuses = {e.path.name: e.status for e in controller.documents.entries}
+    assert statuses["contrato1.pdf"] is ItemStatus.DONE
+    # El documento roto no se envía al lote, así que sigue pendiente.
+    assert statuses["roto.pdf"] is ItemStatus.PENDING
+
+    # Los originales intactos.
+    for document in workspace["documents"]:
+        assert document.exists()
+
+    # El panel de resultado está a la vista con los números correctos.
+    assert window.progress_panel.isVisible()
+    assert window.progress_panel.report() is report
+    assert "4 correctos" in report.summary()
+
+
+def test_history_records_the_batch(qapp, window, workspace):
+    controller = window.controller
+    controller.add_paths([str(workspace["documents"][0])])
+    wait_for(qapp, lambda: controller.documents.usable_paths())
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.apply_stamp(stamps[0])
+    controller.set_output_folder(str(workspace["output"]))
+    pump(qapp)
+
+    reports = []
+    controller.batch_finished.connect(reports.append)
+    controller.start_batch()
+    assert wait_for(qapp, lambda: bool(reports), timeout=60.0)
+    pump(qapp)
+
+    from stamper.services.history import BatchHistory
+    assert BatchHistory().entries, "el lote no se ha registrado en el historial"
+    assert "1 completados" in BatchHistory().entries[0].describe()
+
+
+# ---------------------------------------------------------------------------
+# Plantillas y temas
+# ---------------------------------------------------------------------------
+def test_template_round_trip_through_the_controller(qapp, window, workspace):
+    controller = window.controller
+    controller.add_paths([str(workspace["documents"][0])])
+    wait_for(qapp, lambda: controller.documents.usable_paths())
+    window.documents_panel.select_row(0)
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.apply_stamp(stamps[0])
+    text = controller.add_text_element()
+    controller.update_text(text.id, "Revisado el {date}")
+    controller.set_output_folder(str(workspace["output"]))
+    pump(qapp)
+
+    geometry = controller.page_geometry()
+    before = [PlacementEngine.resolve(e.placement, geometry,
+                                      controller.natural_aspect(e))
+              for e in controller.elements]
+
+    assert controller.save_template("Albaranes")
+    assert "Albaranes" in controller.templates.names()
+
+    # Se borra todo y se vuelve a cargar.
+    for element in list(controller.elements):
+        controller.remove_element(element.id)
+    pump(qapp)
+    assert controller.elements == []
+
+    assert controller.load_template("Albaranes")
+    pump(qapp)
+    assert len(controller.elements) == 2
+
+    after = [PlacementEngine.resolve(e.placement, geometry,
+                                     controller.natural_aspect(e))
+             for e in controller.elements]
+    for original, restored in zip(before, after):
+        assert restored.x == pytest.approx(original.x, abs=0.05)
+        assert restored.y == pytest.approx(original.y, abs=0.05)
+        assert restored.width == pytest.approx(original.width, abs=0.05)
+
+    # Y los items del lienzo se han vuelto a crear.
+    assert len(window.page_view.page_scene.element_items()) == 2
+
+
+def test_theme_switch_keeps_everything_working(qapp, window, workspace):
+    from stamper.ui import theme
+    controller = window.controller
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.apply_stamp(stamps[0])
+    pump(qapp)
+
+    for mode in ("dark", "light", "system"):
+        window._apply_theme(mode)
+        pump(qapp, rounds=8)
+        assert theme.active_palette().name in ("light", "dark")
+    assert len(controller.elements) == 1
+    assert window.page_view.page_scene.item_for(controller.elements[0].id)
+
+
+def test_paste_without_an_image_does_not_crash(qapp, window):
+    assert window.controller.paste_stamp_from_clipboard() is None
+
+
+# ---------------------------------------------------------------------------
+# El sello se ve solo en su página
+# ---------------------------------------------------------------------------
+def test_stamp_is_only_drawn_on_the_page_it_applies_to(qapp, window, workspace):
+    """La previsualización no puede mostrar la firma en páginas que no la llevan.
+
+    Los documentos de prueba tienen 2 páginas. Con el elemento en la primera, la
+    segunda página debe verse limpia.
+    """
+    from stamper.core.pages import PageScope, PageSelection
+
+    controller = window.controller
+    controller.add_paths([str(workspace["documents"][0])])
+    wait_for(qapp, lambda: controller.documents.usable_paths())
+    window.documents_panel.select_row(0)
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.apply_stamp(stamps[0])
+    pump(qapp)
+
+    element = controller.elements[0]
+    controller.update_pages(element.id, PageSelection(PageScope.FIRST))
+    pump(qapp)
+
+    item = window.page_view.page_scene.item_for(element.id)
+    assert item is not None
+    assert controller.page_index == 0
+    assert item.isVisible(), "el sello debería verse en su propia página"
+
+    # Segunda página: el sello no se aplica ahí, así que no se dibuja.
+    controller.set_page_index(1)
+    pump(qapp)
+    assert not item.isVisible(), (
+        "el sello se está dibujando en una página en la que no se aplica")
+    assert "no se aplica" in window.geometry_label.text() or \
+           "página 1" in window.geometry_label.text()
+
+    # Y al volver, reaparece.
+    controller.set_page_index(0)
+    pump(qapp)
+    assert item.isVisible()
+
+
+def test_last_page_scope_shows_the_stamp_on_the_last_page(qapp, window, workspace):
+    from stamper.core.pages import PageScope, PageSelection
+
+    controller = window.controller
+    controller.add_paths([str(workspace["documents"][0])])
+    wait_for(qapp, lambda: controller.documents.usable_paths())
+    window.documents_panel.select_row(0)
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.apply_stamp(stamps[0])
+    pump(qapp)
+
+    element = controller.elements[0]
+    controller.update_pages(element.id, PageSelection(PageScope.LAST))
+    pump(qapp)
+
+    # Al cambiar la página del elemento, el visor salta a donde se aplica.
+    assert controller.page_index == 1
+    item = window.page_view.page_scene.item_for(element.id)
+    assert item.isVisible()
+
+    controller.set_page_index(0)
+    pump(qapp)
+    assert not item.isVisible()
+
+
+def test_two_elements_on_different_pages_each_show_on_theirs(qapp, window,
+                                                             workspace):
+    """La forma de firmar en varias páginas es añadir varios elementos."""
+    from stamper.core.pages import PageScope, PageSelection
+
+    controller = window.controller
+    controller.add_paths([str(workspace["documents"][0])])
+    wait_for(qapp, lambda: controller.documents.usable_paths())
+    window.documents_panel.select_row(0)
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.apply_stamp(stamps[0])
+    first = controller.elements[0]
+    controller.update_pages(first.id, PageSelection(PageScope.FIRST))
+    controller.apply_stamp(stamps[0])          # crea un segundo elemento
+    pump(qapp)
+    assert len(controller.elements) == 1 or len(controller.elements) == 2
+
+    if len(controller.elements) == 1:
+        # apply_stamp reutiliza el elemento seleccionado si es de imagen; se
+        # añade uno nuevo de forma explicita.
+        controller.select_element(None)
+        controller.add_image_element(workspace["marker"])
+        pump(qapp)
+    second = controller.elements[-1]
+    controller.update_pages(second.id, PageSelection(PageScope.SPECIFIC, 2))
+    pump(qapp)
+
+    items = {e.id: window.page_view.page_scene.item_for(e.id)
+             for e in controller.elements}
+    controller.set_page_index(0)
+    pump(qapp)
+    assert items[first.id].isVisible()
+    assert not items[second.id].isVisible()
+
+    controller.set_page_index(1)
+    pump(qapp)
+    assert not items[first.id].isVisible()
+    assert items[second.id].isVisible()
+
+
+def test_batch_only_stamps_the_chosen_page(qapp, window, workspace):
+    """Lo que promete la previsualización es lo que hace el lote."""
+    import pymupdf
+    from stamper.core.pages import PageScope, PageSelection
+
+    controller = window.controller
+    controller.add_paths([str(workspace["documents"][0])])
+    wait_for(qapp, lambda: controller.documents.usable_paths())
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.apply_stamp(stamps[0])
+    controller.update_pages(controller.elements[0].id,
+                            PageSelection(PageScope.SPECIFIC, 2))
+    controller.set_output_folder(str(workspace["output"]))
+    pump(qapp)
+
+    reports = []
+    controller.batch_finished.connect(reports.append)
+    controller.start_batch()
+    assert wait_for(qapp, lambda: bool(reports), timeout=60.0)
+    assert len(reports[0].succeeded) == 1
+
+    produced = reports[0].succeeded[0].destination
+    doc = pymupdf.open(str(produced))
+    try:
+        assert doc.page_count == 2
+        assert not doc[0].get_images(), "se ha sellado una página no pedida"
+        assert len(doc[1].get_images()) == 1
+    finally:
+        doc.close()
+
+
+# ---------------------------------------------------------------------------
+# Arrastrar y soltar
+# ---------------------------------------------------------------------------
+def _drop_on_canvas(window, path, view_point):
+    """Simula soltar un archivo sobre el lienzo."""
+    from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+    from PySide6.QtGui import QDragEnterEvent, QDropEvent
+
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(path))])
+    view = window.page_view
+    enter = QDragEnterEvent(view_point, Qt.DropAction.CopyAction, mime,
+                            Qt.MouseButton.LeftButton,
+                            Qt.KeyboardModifier.NoModifier)
+    view.dragEnterEvent(enter)
+    drop = QDropEvent(QPointF(view_point), Qt.DropAction.CopyAction, mime,
+                      Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    view.dropEvent(drop)
+    return enter.isAccepted(), drop.isAccepted()
+
+
+def test_dropping_an_image_creates_the_stamp_where_it_was_dropped(qapp, window,
+                                                                  workspace):
+    """Apuntar a un sitio y soltar debe poner el sello justo ahí."""
+    controller = window.controller
+    controller.add_paths([str(workspace["documents"][0])])
+    wait_for(qapp, lambda: controller.documents.usable_paths())
+    window.documents_panel.select_row(0)
+    pump(qapp)
+
+    centre = window.page_view.viewport().rect().center()
+    accepted_enter, accepted_drop = _drop_on_canvas(
+        window, workspace["marker"], centre)
+    pump(qapp)
+
+    assert accepted_enter and accepted_drop
+    assert len(controller.elements) == 1
+    assert len(controller.library) == 1
+
+    element = controller.elements[0]
+    rect = PlacementEngine.resolve(element.placement, controller.page_geometry(),
+                                   controller.natural_aspect(element))
+    expected = window.page_view.mapToScene(centre)
+    assert rect.center_x == pytest.approx(expected.x(), abs=1.0)
+    assert rect.center_y == pytest.approx(expected.y(), abs=1.0)
+
+
+def test_dropping_a_pdf_on_the_canvas_adds_it_to_the_list(qapp, window, workspace):
+    controller = window.controller
+    controller.add_paths([str(workspace["documents"][0])])
+    wait_for(qapp, lambda: controller.documents.usable_paths())
+    window.documents_panel.select_row(0)
+    pump(qapp)
+
+    before = controller.documents.rowCount()
+    _drop_on_canvas(window, workspace["documents"][1],
+                    window.page_view.viewport().rect().center())
+    pump(qapp)
+    assert controller.documents.rowCount() == before + 1
+
+
+def test_dropping_a_folder_of_pdfs_on_the_panel(qapp, window, workspace):
+    controller = window.controller
+    window.documents_panel.paths_dropped.emit([str(workspace["sources"])])
+    wait_for(qapp, lambda: controller.documents.rowCount() == 5)
+    assert wait_for(qapp, lambda: len(controller.documents.usable_paths()) == 4)
+
+
+def test_dropping_a_text_file_is_ignored(qapp, window, workspace, tmp_path):
+    controller = window.controller
+    rubbish = tmp_path / "notas.txt"
+    rubbish.write_text("hola", encoding="utf-8")
+    window._on_paths_dropped([str(rubbish)])
+    pump(qapp)
+    assert controller.documents.rowCount() == 0
+    assert len(controller.library) == 0

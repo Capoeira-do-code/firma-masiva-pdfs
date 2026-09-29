@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "firma-masiva-pdf"
+version = "1.0.0"
+description = "Aplicacion de escritorio para sellar y firmar visualmente PDFs en lote"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Roberto" }]
+keywords = ["pdf", "firma", "sello", "lote", "escritorio"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: End Users/Desktop",
+    "Natural Language :: Spanish",
+    "Operating System :: MacOS :: MacOS X",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business",
+    "Topic :: Multimedia :: Graphics",
+]
+dependencies = [
+    "PySide6>=6.7,<7",
+    "PyMuPDF>=1.24",
+    "Pillow>=10.3",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pyinstaller>=6.6"]
+
+[project.gui-scripts]
+firma-masiva-pdf = "stamper.app:run"
+
+[tool.setuptools]
+packages = ["stamper", "stamper.core", "stamper.services", "stamper.ui",
+            "stamper.ui.panels"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
+filterwarnings = [
+    # PyMuPDF avisa del alias antiguo 'fitz'; la aplicacion ya usa 'pymupdf'.
+    "ignore:.*fitz.*:DeprecationWarning",
+]

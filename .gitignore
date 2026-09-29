@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/dist/
+dist/
+.venv/
+venv/
+env/
+
+# PyInstaller y artefactos de compilacion
+*.spec.bak
+build/work/
+build/out/
+build/version_info.txt
+
+# Iconos: los genera build/make_icon.py
+build/icon.png
+build/icon.ico
+build/icon.icns
+build/icon.iconset/
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editors
+.idea/
+.vscode/
+*.swp
+
+# Local scratch
+scratch/
+*.log
