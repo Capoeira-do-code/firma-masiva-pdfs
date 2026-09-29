@@ -75,17 +75,30 @@ class ProgressPanel(QFrame):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setObjectName("Overlay")
-        self.setAutoFillBackground(True)
+        self.setObjectName("ProgressBackdrop")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(Space.XL, Space.XL, Space.XL, Space.XL)
-        outer.setSpacing(Space.MD)
+        outer.setSpacing(0)
+        outer.addStretch(1)
 
-        self._stack = QStackedWidget(self)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self._card = QFrame(self)
+        self._card.setObjectName("ProgressCard")
+        self._card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        card_layout = QVBoxLayout(self._card)
+        card_layout.setContentsMargins(Space.XL, Space.XL, Space.XL, Space.XL)
+
+        self._stack = QStackedWidget(self._card)
         self._stack.addWidget(self._build_progress())
         self._stack.addWidget(self._build_result())
-        outer.addWidget(self._stack)
+        card_layout.addWidget(self._stack)
+        row.addWidget(self._card)
+        row.addStretch(1)
+        outer.addLayout(row)
+        outer.addStretch(1)
 
         self._report: BatchReport | None = None
         self.hide()
@@ -267,10 +280,7 @@ class ProgressPanel(QFrame):
 
     # ------------------------------------------------------------------
     def center_in(self, parent: QWidget) -> None:
-        """Coloca la capa centrada sobre la ventana."""
+        """Cubre la ventana y centra una tarjeta opaca sobre el fondo."""
         width = min(max(int(parent.width() * 0.52), 420), 620)
-        self.adjustSize()
-        height = self.sizeHint().height()
-        self.setFixedWidth(width)
-        self.move((parent.width() - width) // 2,
-                  max((parent.height() - height) // 2, Space.XL))
+        self._card.setFixedWidth(width)
+        self.setGeometry(parent.rect())

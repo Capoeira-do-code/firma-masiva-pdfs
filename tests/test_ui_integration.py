@@ -30,7 +30,7 @@ from PySide6.QtWidgets import QApplication                      # noqa: E402
 
 from stamper.core.batch import ItemStatus                        # noqa: E402
 from stamper.core.models import (Anchor, ImageElement, PositionMode,   # noqa: E402
-                                 TextElement)
+                                 BatchPlacementMode, TextElement)
 from stamper.core.pages import PageScope, PageSelection          # noqa: E402
 from stamper.core.placement import PlacementEngine               # noqa: E402
 from stamper.core.units import Unit, mm_to_pt, pt_to_mm          # noqa: E402
@@ -765,3 +765,169 @@ def test_dropping_a_text_file_is_ignored(qapp, window, workspace, tmp_path):
     pump(qapp)
     assert controller.documents.rowCount() == 0
     assert len(controller.library) == 0
+
+
+def test_library_double_click_places_stamp_on_visible_page(qapp, window,
+                                                           workspace):
+    """La biblioteca debe usar la página que se ve, no volver a la primera."""
+    controller = window.controller
+    controller.add_paths([str(workspace["documents"][0])])
+    wait_for(qapp, lambda: controller.documents.usable_paths())
+    window.documents_panel.select_row(0)
+    controller.set_page_index(1)
+    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    pump(qapp)
+
+    item = window.stamps_panel.list.item(0)
+    window.stamps_panel._on_item_activated(item)
+    pump(qapp)
+
+    assert len(controller.elements) == 1
+    assert controller.elements[0].pages.scope is PageScope.SPECIFIC
+    assert controller.elements[0].pages.page_number == 2
+    assert controller.page_index == 1
+
+
+def test_dragging_a_saved_stamp_to_canvas_creates_it_at_drop_point(
+        qapp, window, workspace):
+    from PySide6.QtCore import QMimeData, QPointF, Qt
+    from PySide6.QtGui import QDragEnterEvent, QDropEvent
+    from stamper.ui.canvas_view import STAMP_MIME_TYPE
+
+    controller = window.controller
+    controller.add_paths([str(workspace["documents"][0])])
+    wait_for(qapp, lambda: controller.documents.usable_paths())
+    window.documents_panel.select_row(0)
+    controller.set_page_index(1)
+    stamp_id = controller.add_stamp_files([str(workspace["marker"])])[0]
+    pump(qapp)
+
+    point = window.page_view.viewport().rect().center()
+    mime = QMimeData()
+    mime.setData(STAMP_MIME_TYPE, stamp_id.encode("utf-8"))
+    enter = QDragEnterEvent(point, Qt.DropAction.CopyAction, mime,
+                            Qt.MouseButton.LeftButton,
+                            Qt.KeyboardModifier.NoModifier)
+    window.page_view.dragEnterEvent(enter)
+    drop = QDropEvent(QPointF(point), Qt.DropAction.CopyAction, mime,
+                      Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    window.page_view.dropEvent(drop)
+    pump(qapp)
+
+    assert enter.isAccepted() and drop.isAccepted()
+    element = controller.elements[0]
+    assert element.pages.page_number == 2
+    rect = PlacementEngine.resolve(element.placement, controller.page_geometry(),
+                                   controller.natural_aspect(element))
+    expected = window.page_view.mapToScene(point)
+    assert rect.center_x == pytest.approx(expected.x(), abs=1.0)
+    assert rect.center_y == pytest.approx(expected.y(), abs=1.0)
+
+
+def test_preview_page_action_can_send_stamp_to_last_page(
+        qapp, window, workspace):
+    controller = window.controller
+    controller.add_paths([str(workspace["documents"][0])])
+    wait_for(qapp, lambda: controller.documents.usable_paths())
+    window.documents_panel.select_row(0)
+    stamp_id = controller.add_stamp_files([str(workspace["marker"])])[0]
+    element = controller.apply_stamp(stamp_id)
+    pump(qapp)
+
+    window._set_element_page(element.id, PageScope.LAST)
+    pump(qapp)
+
+    assert controller.element(element.id).pages.scope is PageScope.LAST
+    assert controller.page_index == 1
+
+
+def test_right_panel_is_compact_and_progress_has_a_backdrop(qapp, window):
+    assert window.elements_panel.title_label.text() == "CAPAS DEL DOCUMENTO"
+    assert window.output_panel.is_collapsed()
+    assert window.inspector_panel._geometry_card.is_collapsed()
+    assert not window.pages_panel.isVisible()
+
+    window.progress_panel.start(3)
+    window.progress_panel.center_in(window)
+    pump(qapp)
+    assert window.progress_panel.objectName() == "ProgressBackdrop"
+    assert window.progress_panel._card.objectName() == "ProgressCard"
+    assert window.progress_panel.geometry() == window.rect()
+    window.progress_panel.hide()
+
+
+def test_each_layer_row_has_copy_and_delete_actions(qapp, window, workspace):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    controller = window.controller
+    stamp_id = controller.add_stamp_files([str(workspace["marker"])])[0]
+    controller.apply_stamp(stamp_id)
+    pump(qapp)
+
+    layers = window.elements_panel.list
+    rect = layers.visualItemRect(layers.item(0))
+    QTest.mouseClick(layers.viewport(), Qt.MouseButton.LeftButton,
+                     pos=QPoint(rect.right() - 40, rect.center().y()))
+    pump(qapp)
+    assert len(controller.elements) == 2
+
+    rect = layers.visualItemRect(layers.item(0))
+    QTest.mouseClick(layers.viewport(), Qt.MouseButton.LeftButton,
+                     pos=QPoint(rect.right() - 14, rect.center().y()))
+    pump(qapp)
+    assert len(controller.elements) == 1
+
+
+def test_collapsible_card_opens_from_the_whole_header(qapp, window):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    card = window.output_panel
+    assert card.is_collapsed()
+    QTest.mouseClick(card._header_widget, Qt.MouseButton.LeftButton,
+                     pos=card._header_widget.rect().center())
+    pump(qapp)
+    assert not card.is_collapsed()
+
+
+def test_per_document_mode_remembers_each_pdf_position(qapp, window, workspace):
+    controller = window.controller
+    controller.add_paths([str(workspace["documents"][0]),
+                          str(workspace["documents"][1])])
+    wait_for(qapp, lambda: len(controller.documents.usable_paths()) == 2)
+    controller.select_document(controller.documents.entry(0))
+    stamp_id = controller.add_stamp_files([str(workspace["marker"])])[0]
+    element = controller.apply_stamp(stamp_id)
+    pump(qapp)
+
+    assert controller.placement_mode is BatchPlacementMode.SAME_POSITION
+    controller.set_placement_mode(BatchPlacementMode.PER_DOCUMENT)
+    original = PlacementEngine.resolve(
+        element.placement, controller.page_geometry(),
+        controller.natural_aspect(element))
+    controller.nudge_element(element.id, mm_to_pt(20), 0)
+    first = PlacementEngine.resolve(
+        controller.element(element.id).placement, controller.page_geometry(),
+        controller.natural_aspect(controller.element(element.id)))
+
+    controller.select_document(controller.documents.entry(1))
+    pump(qapp)
+    second_default = PlacementEngine.resolve(
+        controller.element(element.id).placement, controller.page_geometry(),
+        controller.natural_aspect(controller.element(element.id)))
+    assert second_default.x == pytest.approx(original.x, abs=0.1)
+    controller.nudge_element(element.id, -mm_to_pt(15), 0)
+
+    controller.select_document(controller.documents.entry(0))
+    pump(qapp)
+    restored = PlacementEngine.resolve(
+        controller.element(element.id).placement, controller.page_geometry(),
+        controller.natural_aspect(controller.element(element.id)))
+    assert restored.x == pytest.approx(first.x, abs=0.1)
+
+    layouts = controller.elements_by_source(controller.documents.usable_paths())
+    assert layouts is not None
+    first_x = layouts[workspace["documents"][0]][0].placement.margin_x
+    second_x = layouts[workspace["documents"][1]][0].placement.margin_x
+    assert first_x != pytest.approx(second_x)

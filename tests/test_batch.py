@@ -91,6 +91,26 @@ def test_item_callback_fires_once_per_document(batch_setup):
     assert all(item.status is ItemStatus.DONE for item in items)
 
 
+def test_can_use_a_different_placement_for_each_document(batch_setup):
+    """El procesador debe resolver los elementos por ruta, no por lote."""
+    marker, files, out = batch_setup
+    common = _element(marker)
+    left = common.copy()
+    left.placement.rel_x = 0.22
+    right = common.copy()
+    right.placement.rel_x = 0.78
+
+    processor = BatchProcessor(
+        PDFEngine(), [common], _output(out),
+        elements_by_source={files[0]: [left], files[1]: [right]})
+    report = processor.run(files[:2])
+
+    produced = {result.source: result.destination for result in report.succeeded}
+    left_rect = measured_rect_pt(produced[files[0]])
+    right_rect = measured_rect_pt(produced[files[1]])
+    assert (left_rect[0] + left_rect[2]) / 2 < (right_rect[0] + right_rect[2]) / 2
+
+
 # ---------------------------------------------------------------------------
 # Errores
 # ---------------------------------------------------------------------------

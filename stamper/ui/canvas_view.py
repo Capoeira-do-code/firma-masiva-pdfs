@@ -36,6 +36,7 @@ MAX_ZOOM = 8.0
 ZOOM_STEP = 1.18
 RENDER_DELAY_MS = 130
 PAGE_MARGIN_PT = 26.0        # aire alrededor de la hoja, en puntos
+STAMP_MIME_TYPE = "application/x-firma-masiva-stamp-id"
 
 
 class PageScene(QGraphicsScene):
@@ -188,6 +189,7 @@ class PageView(QGraphicsView):
     element_selected = Signal(str)
     background_clicked = Signal()
     paths_dropped = Signal(list, object)      # rutas, punto de la escena o None
+    stamp_dropped = Signal(str, object)       # id de biblioteca, punto o None
 
     def __init__(self, engine: PDFEngine, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -531,14 +533,24 @@ class PageView(QGraphicsView):
             return []
         return [url.toLocalFile() for url in data.urls() if url.toLocalFile()]
 
+    @staticmethod
+    def _dropped_stamp_id(event) -> str | None:
+        data = event.mimeData()
+        if not data.hasFormat(STAMP_MIME_TYPE):
+            return None
+        try:
+            return bytes(data.data(STAMP_MIME_TYPE)).decode("utf-8").strip() or None
+        except (UnicodeDecodeError, ValueError):
+            return None
+
     def dragEnterEvent(self, event) -> None:                   # noqa: N802
-        if self._dropped_paths(event):
+        if self._dropped_paths(event) or self._dropped_stamp_id(event):
             event.acceptProposedAction()
             self._drop_active = True
             self.viewport().update()
 
     def dragMoveEvent(self, event) -> None:                    # noqa: N802
-        if self._dropped_paths(event):
+        if self._dropped_paths(event) or self._dropped_stamp_id(event):
             event.acceptProposedAction()
 
     def dragLeaveEvent(self, event) -> None:                   # noqa: N802
@@ -549,7 +561,8 @@ class PageView(QGraphicsView):
         self._drop_active = False
         self.viewport().update()
         paths = self._dropped_paths(event)
-        if not paths:
+        stamp_id = self._dropped_stamp_id(event)
+        if not paths and not stamp_id:
             return
         event.acceptProposedAction()
         # Se envía también el punto de la página donde se ha soltado: si es una
@@ -557,7 +570,11 @@ class PageView(QGraphicsView):
         # defecto, que es lo que uno espera al soltar sobre un sitio concreto.
         point = self.mapToScene(event.position().toPoint())
         inside = self._scene.geometry.rect.contains_point(point.x(), point.y())
-        self.paths_dropped.emit(paths, point if inside else None)
+        target = point if inside else None
+        if stamp_id:
+            self.stamp_dropped.emit(stamp_id, target)
+        else:
+            self.paths_dropped.emit(paths, target)
 
     def drawForeground(self, painter: QPainter, rect) -> None:  # noqa: N802
         super().drawForeground(painter, rect)

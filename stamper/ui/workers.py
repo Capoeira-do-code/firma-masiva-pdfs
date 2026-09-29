@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from PySide6.QtCore import QObject, QRunnable, QThread, Signal
 from PySide6.QtGui import QImage
@@ -201,12 +201,17 @@ class BatchWorker(QThread):
     def __init__(self, engine: PDFEngine, elements: Sequence[Element],
                  output: OutputConfig, sources: Sequence[Path], *,
                  missing_page_policy: MissingPagePolicy = MissingPagePolicy.SKIP_DOCUMENT,
+                 elements_by_source: Mapping[Path, Sequence[Element]] | None = None,
                  log=None, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._engine = engine
         self._elements = [e.copy() for e in elements]
         self._output = output.copy()
         self._sources = [Path(p) for p in sources]
+        self._elements_by_source = {
+            Path(source): [element.copy() for element in source_elements]
+            for source, source_elements in (elements_by_source or {}).items()
+        }
         self._policy = missing_page_policy
         self._log = log
         self._cancelled = False
@@ -230,6 +235,7 @@ class BatchWorker(QThread):
             on_item=self.item_done.emit,
             should_cancel=lambda: self._cancelled,
             on_log=on_log if self._log is not None else None,
+            elements_by_source=self._elements_by_source,
         )
         try:
             report: BatchReport = processor.run(self._sources)

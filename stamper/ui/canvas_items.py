@@ -116,6 +116,7 @@ class ElementSignals(QObject):
     rotation_preview = Signal(str, float)
     selected = Signal(str)
     double_clicked = Signal(str)
+    context_requested = Signal(str, object)    # id, posición global
 
 
 class ElementItem(QGraphicsObject):
@@ -594,4 +595,12 @@ class ElementItem(QGraphicsObject):
 
     def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:  # noqa: N802
         self.signals.double_clicked.emit(self.element_id)
+        event.accept()
+
+    def contextMenuEvent(self, event) -> None:                # noqa: N802
+        """Delega el menú en la ventana, que conoce las acciones del modelo."""
+        if not self.isSelected():
+            self.setSelected(True)
+            self.signals.selected.emit(self.element_id)
+        self.signals.context_requested.emit(self.element_id, event.screenPos())
         event.accept()

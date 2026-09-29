@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..core.models import OutputConfig
+from ..core.models import BatchPlacementMode, OutputConfig
 from ..core.pages import MissingPagePolicy
 from ..core.units import Unit
 from . import paths
@@ -49,6 +49,7 @@ DEFAULTS: dict[str, Any] = {
     # Comportamiento
     "output": OutputConfig().to_dict(),
     "missing_page_policy": MissingPagePolicy.SKIP_DOCUMENT.value,
+    "placement_mode": BatchPlacementMode.SAME_POSITION.value,
     "active_template": "",
     "max_stamp_dpi": 600.0,
     "show_guides": True,
@@ -163,6 +164,17 @@ class SettingsStore:
     @missing_page_policy.setter
     def missing_page_policy(self, value: MissingPagePolicy) -> None:
         self.set("missing_page_policy", MissingPagePolicy(value).value)
+
+    @property
+    def placement_mode(self) -> BatchPlacementMode:
+        try:
+            return BatchPlacementMode(str(self.get("placement_mode")))
+        except ValueError:
+            return BatchPlacementMode.SAME_POSITION
+
+    @placement_mode.setter
+    def placement_mode(self, value: BatchPlacementMode) -> None:
+        self.set("placement_mode", BatchPlacementMode(value).value)
 
     @property
     def include_subfolders(self) -> bool:

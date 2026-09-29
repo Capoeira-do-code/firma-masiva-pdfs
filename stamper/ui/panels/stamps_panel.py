@@ -4,15 +4,16 @@ Rejilla de miniaturas con las firmas guardadas. Acepta imágenes arrastradas y
 pegadas del portapapeles, porque recortar una firma y pegarla es más rápido que
 guardarla en un archivo y buscarla con un diálogo.
 
-Un clic aplica el sello al elemento seleccionado; si no hay ninguno, crea uno
-nuevo. Es la acción que el usuario espera en los dos casos.
+Un doble clic aplica el sello al elemento seleccionado; si no hay ninguno,
+crea uno nuevo. También se puede arrastrar una miniatura directamente al punto
+del documento donde debe quedar.
 """
 
 from __future__ import annotations
 
 
-from PySide6.QtCore import QPoint, QSize, Qt, Signal
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtCore import QMimeData, QPoint, QSize, Qt, Signal
+from PySide6.QtGui import QDrag, QIcon, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QInputDialog, QListWidget,
                                QListWidgetItem, QMenu, QMessageBox, QWidget)
 
@@ -22,6 +23,26 @@ from ..widgets import Card, DropZone, Hint, IconButton
 
 ID_ROLE = Qt.ItemDataRole.UserRole + 1
 THUMB = QSize(78, 52)
+STAMP_MIME_TYPE = "application/x-firma-masiva-stamp-id"
+
+
+class _StampList(QListWidget):
+    """Lista que permite llevar un sello de la biblioteca al lienzo."""
+
+    def startDrag(self, supported_actions) -> None:          # noqa: N802
+        item = self.currentItem()
+        stamp_id = item.data(ID_ROLE) if item is not None else None
+        if not stamp_id:
+            return
+        mime = QMimeData()
+        mime.setData(STAMP_MIME_TYPE, str(stamp_id).encode("utf-8"))
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        pixmap = item.icon().pixmap(THUMB)
+        if not pixmap.isNull():
+            drag.setPixmap(pixmap)
+            drag.setHotSpot(pixmap.rect().center())
+        drag.exec(Qt.DropAction.CopyAction)
 
 
 class StampsPanel(Card):
@@ -48,12 +69,14 @@ class StampsPanel(Card):
         self.add_header_widget(self._paste)
         self.add_header_widget(self._add)
 
-        self.list = QListWidget(self)
+        self.list = _StampList(self)
         self.list.setViewMode(QListWidget.ViewMode.IconMode)
         self.list.setIconSize(THUMB)
         self.list.setGridSize(QSize(THUMB.width() + 18, THUMB.height() + 34))
         self.list.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.list.setMovement(QListWidget.Movement.Static)
+        self.list.setDragEnabled(True)
+        self.list.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.list.setWordWrap(True)
         self.list.setSpacing(2)
@@ -61,7 +84,8 @@ class StampsPanel(Card):
         self.list.setMaximumHeight(2 * (THUMB.height() + 38))
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._show_menu)
-        self.list.itemClicked.connect(self._on_item_activated)
+        # Un clic solo selecciona. El doble clic aplica el sello, evitando que
+        # navegar por la biblioteca cambie el documento por accidente.
         self.list.itemDoubleClicked.connect(self._on_item_activated)
         self.add(self.list)
 
@@ -74,7 +98,8 @@ class StampsPanel(Card):
         self._empty.files_dropped.connect(self.paths_dropped.emit)
         self.add(self._empty)
 
-        self._hint = Hint("Un clic aplica el sello al elemento seleccionado.")
+        self._hint = Hint(
+            "Doble clic para colocar · También puedes arrastrar al documento.")
         self.add(self._hint)
 
         self.set_stamps([])

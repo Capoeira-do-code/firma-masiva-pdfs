@@ -55,6 +55,8 @@ no se suben a ningún sitio.
 - Lista con nombre, número de páginas, tamaño, tamaño de página y estado
   (Pendiente / Procesando / Completado / Omitido / Error)
 - Menú contextual: abrir el PDF, mostrarlo en la carpeta, quitarlo de la lista
+- Dos modos de colocación: una misma posición para todo el lote (predeterminado)
+  o una posición y página distintas por cada documento
 
 **Visor**
 - Previsualización real del PDF, no una aproximación
@@ -173,19 +175,21 @@ python main.py contrato1.pdf contrato2.pdf
 3. **Colócala.** Arrástrala sobre el documento y ajusta el tamaño desde las
    esquinas. Las guías rosas te avisan cuando está centrada o alineada.
    En el inspector puedes escribir las medidas exactas en milímetros.
-4. **Elige la página** en la tarjeta *Página*: primera, última o un número.
+4. **Elige la página** con clic derecho sobre el sello en el visor: primera,
+   última, la visible o un número concreto.
    Recuerda que un elemento va en una sola página; si necesitas la firma en dos
    sitios, añade un segundo elemento.
 5. **Elige el patrón de nombre** en la tarjeta *Salida*. Justo debajo verás un
    ejemplo del nombre que se va a generar. La carpeta puedes elegirla ahí o
    dejar que te la pregunte al firmar.
-6. **Comprueba.** Haz clic en otros documentos de la lista: la previsualización
-   se actualiza con la misma configuración. Para ver el resultado exacto, activa
-   *Vista previa final*.
+6. **Elige el modo del lote.** *Misma posición* reutiliza la colocación en todos
+   los PDFs. En *Por documento*, selecciona cada PDF de la izquierda y mueve la
+   firma: cada uno recuerda su posición, tamaño y página. Para ver el resultado
+   exacto, activa *Vista previa final*.
 7. **Firma y exporta.** El botón indica cuántos documentos va a tratar.
 8. **Guarda la plantilla** con `Ctrl/Cmd+S` para no repetir nada mañana.
 
-### Los dos modos de posición
+### Los dos sistemas de coordenadas
 
 | | Cómo se guarda | Cuándo conviene |
 |---|---|---|
@@ -486,11 +490,12 @@ la lista y en el registro.
 dañado. Puedes quitarlo de la lista con `Supr`.
 
 **El sello se sale de la página.** La franja inferior del visor avisa con
-«⚠ sobresale de la página», y el botón *Aplicar a todos* te dice en cuántos
-documentos del lote pasa.
+«⚠ sobresale de la página». Antes de exportar, la aplicación comprueba
+automáticamente la configuración de todos los documentos.
 
-**Un documento se ha omitido.** No tiene la página que pedías. En la tarjeta
-*Página* puedes elegir *Usar la última página disponible* en lugar de omitirlo.
+**Un documento se ha omitido.** No tiene la página que pedías. Haz clic derecho
+sobre el sello y, dentro de *Aplicar en página*, elige *Usar la última
+disponible* en lugar de omitirlo.
 
 **El sello no se ve al cambiar de página.** Es lo correcto: cada elemento se
 aplica a una sola página. La franja inferior del visor indica en cuál, y al

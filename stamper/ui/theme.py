@@ -544,12 +544,15 @@ QSplitter::handle:hover {{ background: {p.accent}; }}
 
 /* ---------- menús ---------- */
 QMenu {{
-    background: {p.elevated};
+    background-color: {p.elevated};
+    color: {p.text};
     border: 1px solid {p.border};
     border-radius: {Radius.MD}px;
     padding: 5px;
 }}
 QMenu::item {{
+    background-color: transparent;
+    color: {p.text};
     padding: 7px 26px 7px 12px;
     border-radius: {Radius.SM}px;
     font-size: 12px;
@@ -572,9 +575,13 @@ QWidget#DropZone[active="true"] {{
     border-color: {p.accent};
     background: {p.accent_soft};
 }}
-QFrame#Overlay {{
-    background: {p.surface};
-    border: 1px solid {p.border};
+QFrame#ProgressBackdrop {{
+    background: rgba(10, 14, 24, 145);
+    border: none;
+}}
+QFrame#ProgressCard {{
+    background: {p.elevated};
+    border: 2px solid {p.border_strong};
     border-radius: {Radius.LG}px;
 }}
 QFrame#Toast {{

@@ -58,6 +58,20 @@ class SizeMode(str, Enum):
         }[self]
 
 
+class BatchPlacementMode(str, Enum):
+    """Si el lote comparte una colocación o guarda una por documento."""
+
+    SAME_POSITION = "same_position"
+    PER_DOCUMENT = "per_document"
+
+    @property
+    def label(self) -> str:
+        return {
+            BatchPlacementMode.SAME_POSITION: "Misma posición",
+            BatchPlacementMode.PER_DOCUMENT: "Por documento",
+        }[self]
+
+
 class Anchor(str, Enum):
     """Las nueve anclas clasicas.
 

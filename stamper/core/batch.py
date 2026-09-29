@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Iterable, Sequence
+from typing import Callable, Iterable, Mapping, Sequence
 
 from .errors import (CancelledError, NoElementsError, StamperError,
                      classify_os_error)
@@ -147,7 +147,7 @@ LogCallback = Callable[[ItemResult], None]
 
 
 class BatchProcessor:
-    """Procesa una lista de PDFs aplicando los mismos elementos a todos."""
+    """Procesa PDFs con elementos comunes o una colocación por documento."""
 
     def __init__(self, engine: PDFEngine, elements: Sequence[Element],
                  output: OutputConfig, *,
@@ -155,7 +155,9 @@ class BatchProcessor:
                  on_progress: ProgressCallback | None = None,
                  on_item: ItemCallback | None = None,
                  should_cancel: CancelCheck | None = None,
-                 on_log: LogCallback | None = None) -> None:
+                 on_log: LogCallback | None = None,
+                 elements_by_source: Mapping[Path, Sequence[Element]] | None = None
+                 ) -> None:
         self.engine = engine
         self.elements = list(elements)
         self.output = output
@@ -164,6 +166,13 @@ class BatchProcessor:
         self.on_item = on_item
         self.should_cancel = should_cancel or (lambda: False)
         self.on_log = on_log
+        self.elements_by_source = {
+            Path(source): list(source_elements)
+            for source, source_elements in (elements_by_source or {}).items()
+        }
+
+    def _elements_for(self, source: Path) -> list[Element]:
+        return list(self.elements_by_source.get(Path(source), self.elements))
 
     # ------------------------------------------------------------------
     # Comprobaciones previas
@@ -178,7 +187,9 @@ class BatchProcessor:
         problems: list[str] = []
 
         active = [e for e in self.elements if e.enabled]
-        if not active:
+        if not active and not any(
+                any(element.enabled for element in elements)
+                for elements in self.elements_by_source.values()):
             problems.append("No hay ningún elemento activo que aplicar.")
 
         for element in active:
@@ -235,7 +246,9 @@ class BatchProcessor:
         """Procesa todos los documentos y devuelve el informe final."""
         queue = [Path(p) for p in sources]
         active = [e for e in self.elements if e.enabled]
-        if not active:
+        if not active and not any(
+                any(element.enabled for element in elements)
+                for elements in self.elements_by_source.values()):
             raise NoElementsError()
 
         report = BatchReport(started_at=datetime.now())
@@ -255,7 +268,9 @@ class BatchProcessor:
             progress.elapsed = time.monotonic() - start
             self._emit_progress(progress)
 
-            result = self._process_one(source, namer, position, total, moment, active)
+            source_active = [e for e in self._elements_for(source) if e.enabled]
+            result = self._process_one(
+                source, namer, position, total, moment, source_active)
 
             report.results.append(result)
             progress.processed += 1

@@ -10,6 +10,7 @@ El controlador tampoco hace el trabajo pesado: se lo pasa a ``PDFEngine``,
 
 from __future__ import annotations
 
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import Sequence
@@ -21,11 +22,11 @@ from ..core import images as img_utils
 from ..core.batch import BatchProcessor, BatchReport, ItemResult
 from ..core.errors import ImageLoadError
 from ..core.geometry import PageGeometry
-from ..core.models import (Element, FontFamily, ImageElement,
+from ..core.models import (BatchPlacementMode, Element, FontFamily, ImageElement,
                            OutputConfig, OutputMode, Placement, PositionMode,
                            Template, TextElement, WhiteRemoval)
 from ..core.naming import OutputNamer
-from ..core.pages import MissingPagePolicy, PageSelection
+from ..core.pages import MissingPagePolicy, PageScope, PageSelection
 from ..core.pdf_engine import PDFEngine
 from ..core.placement import PlacementEngine
 from ..core.units import Unit, mm_to_pt
@@ -58,6 +59,7 @@ class AppController(QObject):
     templates_changed = Signal()
     stamps_changed = Signal()
     output_changed = Signal(object)             # OutputConfig
+    placement_mode_changed = Signal(object)     # BatchPlacementMode
     readiness_changed = Signal(bool, str)       # se puede procesar, motivo
     batch_started = Signal(int)
     batch_progress = Signal(object)
@@ -84,10 +86,15 @@ class AppController(QObject):
         self._page_index = 0
         self._output = self.settings.output
         self._policy = self.settings.missing_page_policy
+        self._placement_mode = self.settings.placement_mode
         self._template_name = str(self.settings.get("active_template", ""))
         self._pool = QThreadPool.globalInstance()
         self._batch: BatchWorker | None = None
         self._aspect_cache: dict[str, float | None] = {}
+        self._individual_defaults: dict[
+            str, tuple[Placement, PageSelection]] = {}
+        self._document_layouts: dict[
+            str, dict[str, tuple[Placement, PageSelection]]] = {}
 
         self.documents.countChanged.connect(lambda _: self._emit_readiness())
         self.undo_stack.indexChanged.connect(lambda _: self._emit_readiness())
@@ -126,6 +133,10 @@ class AppController(QObject):
     @property
     def missing_page_policy(self) -> MissingPagePolicy:
         return self._policy
+
+    @property
+    def placement_mode(self) -> BatchPlacementMode:
+        return self._placement_mode
 
     @property
     def template_name(self) -> str:
@@ -216,9 +227,18 @@ class AppController(QObject):
         self._emit_readiness()
 
     def select_document(self, entry: DocumentEntry | None) -> None:
+        if self._placement_mode is BatchPlacementMode.PER_DOCUMENT:
+            self._capture_current_document_layout()
         self._entry = entry
         self._page_index = 0
+        layout_changed = False
+        if (entry is not None
+                and self._placement_mode is BatchPlacementMode.PER_DOCUMENT):
+            self._load_document_layout(entry)
+            layout_changed = True
         self.document_changed.emit(entry)
+        if layout_changed:
+            self.elements_changed.emit()
         self._emit_readiness()
 
     def set_page_index(self, index: int) -> None:
@@ -241,6 +261,7 @@ class AppController(QObject):
             if existing.id == element.id:
                 self._elements[index] = element
                 self._aspect_cache.pop(self._aspect_key(existing), None)
+                self._record_current_element_layout(element)
                 self.element_changed.emit(element.id)
                 self._emit_readiness()
                 return
@@ -251,6 +272,9 @@ class AppController(QObject):
             self._elements.append(element)
         else:
             self._elements.insert(index, element)
+        self._individual_defaults.setdefault(
+            element.id, (element.placement.copy(), element.pages.copy()))
+        self._record_current_element_layout(element)
         self.elements_changed.emit()
         self._emit_readiness()
 
@@ -260,6 +284,9 @@ class AppController(QObject):
                 self._elements.pop(index)
                 if self._selected_id == element_id:
                     self._selected_id = None
+                self._individual_defaults.pop(element_id, None)
+                for layout in self._document_layouts.values():
+                    layout.pop(element_id, None)
                 self.elements_changed.emit()
                 self._emit_readiness()
                 return (existing, index)
@@ -297,7 +324,8 @@ class AppController(QObject):
         )
 
     def add_image_element(self, image_path: Path | str, *, name: str | None = None,
-                          stamp_id: str | None = None) -> ImageElement | None:
+                          stamp_id: str | None = None,
+                          pages: PageSelection | None = None) -> ImageElement | None:
         path = Path(image_path)
         try:
             info = img_utils.inspect_image(path)
@@ -323,7 +351,7 @@ class AppController(QObject):
             name=name or (stamp.name if stamp else path.stem),
             image_path=str(path), stamp_id=stamp_id,
             placement=placement, white_removal=white,
-            pages=PageSelection(),
+            pages=pages.copy() if pages is not None else PageSelection(),
         )
         self.undo_stack.push(AddElementCommand(self, element, None,
                                                f"Añadir {element.name}"))
@@ -612,30 +640,43 @@ class AppController(QObject):
         self.message.emit("Sello creado desde el portapapeles", "success")
         return stamp.id
 
-    def apply_stamp(self, stamp_id: str) -> None:
-        """Usa un sello: lo aplica al elemento activo o crea uno nuevo."""
+    def apply_stamp(self, stamp_id: str, *, page_number: int | None = None,
+                    force_new: bool = False) -> ImageElement | None:
+        """Usa un sello y, si se indica, lo vincula a la página visible.
+
+        ``force_new`` se usa al arrastrar desde la biblioteca: soltar siempre
+        crea una capa nueva aunque hubiera otra imagen seleccionada.
+        """
         stamp = self.library.get(stamp_id)
         if stamp is None:
-            return
+            return None
         if not stamp.exists():
             self.message.emit(f"El archivo del sello '{stamp.name}' ya no esta.",
                               "danger")
-            return
+            return None
+        pages = (PageSelection(PageScope.SPECIFIC, max(int(page_number), 1))
+                 if page_number is not None else None)
         selected = self.selected
-        if isinstance(selected, ImageElement):
+        target: ImageElement | None
+        if isinstance(selected, ImageElement) and not force_new:
             before = selected.copy()
             after = selected.copy()
             after.image_path = str(stamp.path())
             after.stamp_id = stamp.id
             after.name = stamp.name
             after.white_removal = stamp.white_removal.copy()
+            if pages is not None:
+                after.pages = pages
             if after.placement.keep_aspect:
                 after.placement.height = max(after.placement.width / stamp.aspect, 1.0)
             self._aspect_cache.pop(self._aspect_key(before), None)
             self._push_snapshot(before, after, f"Usar {stamp.name}")
+            target = self.element(after.id)  # instantánea ya sustituida
         else:
-            self.add_image_element(stamp.path(), name=stamp.name, stamp_id=stamp.id)
+            target = self.add_image_element(
+                stamp.path(), name=stamp.name, stamp_id=stamp.id, pages=pages)
         self.library.remember_use(stamp.id)
+        return target
 
     def rename_stamp(self, stamp_id: str, name: str) -> None:
         self.library.rename(stamp_id, name)
@@ -695,6 +736,93 @@ class AppController(QObject):
         self._policy = policy
         self.settings.missing_page_policy = policy
         self._emit_readiness()
+
+    def set_placement_mode(self, mode: BatchPlacementMode) -> None:
+        """Cambia entre una colocación común y una por cada PDF."""
+        mode = BatchPlacementMode(mode)
+        if mode is self._placement_mode:
+            return
+
+        if self._placement_mode is BatchPlacementMode.PER_DOCUMENT:
+            # La colocación del PDF visible se convierte en la común si se
+            # vuelve al modo sencillo.
+            self._capture_current_document_layout()
+
+        self._placement_mode = mode
+        if mode is BatchPlacementMode.PER_DOCUMENT:
+            self._individual_defaults = {
+                element.id: (element.placement.copy(), element.pages.copy())
+                for element in self._elements
+            }
+            self._document_layouts = {}
+            self._capture_current_document_layout()
+            message = ("Modo por documento: selecciona cada PDF y coloca sus "
+                       "firmas donde corresponda.")
+        else:
+            self._individual_defaults.clear()
+            self._document_layouts.clear()
+            message = "La posición visible se aplicará a todos los documentos."
+
+        self.settings.placement_mode = mode
+        self.placement_mode_changed.emit(mode)
+        self.elements_changed.emit()
+        self.message.emit(message, "info")
+
+    def _record_current_element_layout(self, element: Element) -> None:
+        if (self._placement_mode is not BatchPlacementMode.PER_DOCUMENT
+                or self._entry is None):
+            return
+        state = (element.placement.copy(), element.pages.copy())
+        self._individual_defaults.setdefault(
+            element.id, (state[0].copy(), state[1].copy()))
+        self._document_layouts.setdefault(self._entry.key, {})[element.id] = state
+
+    def _capture_current_document_layout(self) -> None:
+        if (self._placement_mode is not BatchPlacementMode.PER_DOCUMENT
+                or self._entry is None):
+            return
+        self._document_layouts[self._entry.key] = {
+            element.id: (element.placement.copy(), element.pages.copy())
+            for element in self._elements
+        }
+
+    def _load_document_layout(self, entry: DocumentEntry) -> None:
+        layout = self._document_layouts.setdefault(entry.key, {})
+        loaded: list[Element] = []
+        for element in self._elements:
+            state = layout.get(element.id) or self._individual_defaults.get(element.id)
+            copy = element.copy()
+            if state is not None:
+                copy.placement = state[0].copy()
+                copy.pages = state[1].copy()
+            layout[element.id] = (copy.placement.copy(), copy.pages.copy())
+            loaded.append(copy)
+        self._elements = loaded
+
+    @staticmethod
+    def _document_key(path: Path | str) -> str:
+        return os.path.normcase(str(Path(path)))
+
+    def elements_by_source(self, sources: Sequence[Path]
+                           ) -> dict[Path, list[Element]] | None:
+        """Instantáneas de elementos con la colocación propia de cada PDF."""
+        if self._placement_mode is BatchPlacementMode.SAME_POSITION:
+            return None
+        self._capture_current_document_layout()
+        result: dict[Path, list[Element]] = {}
+        for source in sources:
+            layout = self._document_layouts.get(self._document_key(source), {})
+            elements: list[Element] = []
+            for element in self._elements:
+                copy = element.copy()
+                state = (layout.get(element.id)
+                         or self._individual_defaults.get(element.id))
+                if state is not None:
+                    copy.placement = state[0].copy()
+                    copy.pages = state[1].copy()
+                elements.append(copy)
+            result[Path(source)] = elements
+        return result
 
     def set_unit(self, unit: Unit) -> None:
         self.settings.unit = unit
@@ -884,10 +1012,9 @@ class AppController(QObject):
     def validate_all_documents(self) -> str:
         """Comprueba la configuración contra todos los documentos de la lista.
 
-        Es lo que hace el botón "Aplicar a todos": no cambia nada, revisa que la
-        posición y la selección de páginas tengan sentido en cada documento y
-        avisa de los que se van a quedar fuera. Mejor saberlo antes que después
-        de lanzar 500.
+        Revisa que la posición común o las colocaciones individuales y la
+        selección de páginas tengan sentido en cada documento. La misma
+        comprobación se ejecuta automáticamente antes de procesar el lote.
         """
         entries = [e for e in self.documents.entries if e.is_usable()]
         if not entries:
@@ -896,11 +1023,13 @@ class AppController(QObject):
         without_pages: list[str] = []
         substituted: list[str] = []
         overflowing: list[str] = []
+        layouts = self.elements_by_source([entry.path for entry in entries]) or {}
         for entry in entries:
             info = entry.info
             assert info is not None
             any_page = False
-            for element in self.active_elements:
+            elements = layouts.get(entry.path, self.active_elements)
+            for element in (e for e in elements if e.enabled):
                 resolution = element.pages.resolve(info.page_count, self._policy)
                 if resolution.index is None:
                     continue
@@ -947,9 +1076,11 @@ class AppController(QObject):
         # Comprobación completa justo antes de empezar: incluye que la carpeta
         # de destino exista y se pueda escribir, que es lo que de otro modo se
         # descubriría a mitad del lote.
+        layouts = self.elements_by_source(sources)
         preflight = BatchProcessor(self.engine, self.active_elements,
                                    self._output,
-                                   missing_page_policy=self._policy)
+                                   missing_page_policy=self._policy,
+                                   elements_by_source=layouts)
         problems = preflight.validate(sources)
         if problems:
             self.message.emit(problems[0], "danger")
@@ -962,6 +1093,7 @@ class AppController(QObject):
 
         self._batch = BatchWorker(self.engine, self.active_elements, self._output,
                                   sources, missing_page_policy=self._policy,
+                                  elements_by_source=layouts,
                                   log=self.log, parent=self)
         self._batch.progress.connect(self.batch_progress.emit)
         self._batch.item_done.connect(self._on_item_done)

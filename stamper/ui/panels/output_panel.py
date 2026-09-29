@@ -99,6 +99,7 @@ class OutputPanel(Card):
         self.add(self._conflict_warning)
 
         self.set_config(self._config)
+        self.set_collapsible(True)
 
     # ------------------------------------------------------------------
     def set_config(self, config: OutputConfig) -> None:

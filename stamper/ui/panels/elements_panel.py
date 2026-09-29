@@ -12,9 +12,10 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QListWidget,
-                               QListWidgetItem, QWidget)
+                               QListWidgetItem, QStyledItemDelegate,
+                               QStyleOptionViewItem, QWidget)
 
 from ...core.models import Element, ElementKind
 from .. import icons, theme
@@ -22,6 +23,51 @@ from ..theme import Space
 from ..widgets import Card, Hint, IconButton, LabeledButton
 
 ID_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+class _LayerDelegate(QStyledItemDelegate):
+    """Dibuja las acciones de cada capa y convierte sus clics en señales."""
+
+    duplicate_clicked = Signal(str)
+    delete_clicked = Signal(str)
+    ACTION_WIDTH = 58
+
+    def sizeHint(self, option, index) -> QSize:              # noqa: N802
+        hint = super().sizeHint(option, index)
+        return QSize(hint.width(), max(hint.height(), 34))
+
+    @classmethod
+    def _action_rects(cls, rect: QRect) -> tuple[QRect, QRect]:
+        y = rect.center().y() - 11
+        return (QRect(rect.right() - 51, y, 22, 22),
+                QRect(rect.right() - 25, y, 22, 22))
+
+    def paint(self, painter, option, index) -> None:
+        content = QStyleOptionViewItem(option)
+        content.rect = option.rect.adjusted(0, 0, -self.ACTION_WIDTH, 0)
+        super().paint(painter, content, index)
+
+        copy_rect, delete_rect = self._action_rects(option.rect)
+        palette = theme.active_palette()
+        ratio = (option.widget.devicePixelRatioF()
+                 if option.widget is not None else 1.0)
+        painter.drawPixmap(copy_rect, icons.pixmap(
+            "copy", palette.text_muted, 14, ratio))
+        painter.drawPixmap(delete_rect, icons.pixmap(
+            "trash", palette.danger, 14, ratio))
+
+    def editorEvent(self, event, model, option, index) -> bool:  # noqa: N802
+        if event.type() == QEvent.Type.MouseButtonRelease:
+            copy_rect, delete_rect = self._action_rects(option.rect)
+            point = event.position().toPoint()
+            element_id = index.data(ID_ROLE)
+            if element_id and copy_rect.contains(point):
+                self.duplicate_clicked.emit(element_id)
+                return True
+            if element_id and delete_rect.contains(point):
+                self.delete_clicked.emit(element_id)
+                return True
+        return super().editorEvent(event, model, option, index)
 
 
 class ElementsPanel(Card):
@@ -37,7 +83,7 @@ class ElementsPanel(Card):
     rename_requested = Signal(str, str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__("Elementos", parent)
+        super().__init__("Capas del documento", parent)
         self._loading = False
 
         self._add_image = IconButton("image", "Añadir una imagen de firma o sello",
@@ -54,6 +100,10 @@ class ElementsPanel(Card):
         self.list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self.list.setDefaultDropAction(Qt.DropAction.MoveAction)
         self.list.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked)
+        self._delegate = _LayerDelegate(self.list)
+        self._delegate.duplicate_clicked.connect(self.duplicate_requested.emit)
+        self._delegate.delete_clicked.connect(self.delete_requested.emit)
+        self.list.setItemDelegate(self._delegate)
         self.list.setMaximumHeight(150)
         self.list.setMinimumHeight(56)
         self.list.currentItemChanged.connect(self._on_current_changed)
@@ -68,16 +118,11 @@ class ElementsPanel(Card):
         actions.setSpacing(Space.XS)
         self._up = IconButton("arrow-up", "Subir una capa", self, button_size=26, size=14)
         self._down = IconButton("arrow-down", "Bajar una capa", self, button_size=26, size=14)
-        self._duplicate = IconButton("copy", "Duplicar el elemento", self,
-                                     button_size=26, size=14)
-        self._delete = IconButton("trash", "Eliminar el elemento (Supr)", self,
-                                  button_size=26, size=14)
         self._up.clicked.connect(lambda: self._move(-1))
         self._down.clicked.connect(lambda: self._move(1))
-        self._duplicate.clicked.connect(self._on_duplicate)
-        self._delete.clicked.connect(self._on_delete)
-        for button in (self._up, self._down, self._duplicate, self._delete):
+        for button in (self._up, self._down):
             actions.addWidget(button)
+        actions.addWidget(Hint("Arrastra para ordenar · acciones en cada capa"))
         actions.addStretch(1)
         self.add_layout(actions)
 
@@ -193,5 +238,3 @@ class ElementsPanel(Card):
         has = row >= 0
         self._up.setEnabled(has and row > 0)
         self._down.setEnabled(has and row < self.list.count() - 1)
-        self._duplicate.setEnabled(has)
-        self._delete.setEnabled(has)

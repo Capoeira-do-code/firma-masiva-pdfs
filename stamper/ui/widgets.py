@@ -27,6 +27,17 @@ from .theme import Radius, Space
 # ---------------------------------------------------------------------------
 # Contenedores y texto
 # ---------------------------------------------------------------------------
+class _CardHeader(QWidget):
+    clicked = Signal()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
 class Card(QFrame):
     """Tarjeta con título opcional y acciones a la derecha del título."""
 
@@ -39,20 +50,25 @@ class Card(QFrame):
         outer.setSpacing(spacing)
 
         self.header: QHBoxLayout | None = None
+        self._header_widget: _CardHeader | None = None
         self.title_label: QLabel | None = None
+        self._collapse_button: IconButton | None = None
+        self._collapsed = False
         if title:
-            self.header = QHBoxLayout()
+            self._header_widget = _CardHeader(self)
+            self.header = QHBoxLayout(self._header_widget)
             self.header.setContentsMargins(0, 0, 0, 0)
             self.header.setSpacing(Space.SM)
             self.title_label = SectionTitle(title)
             self.header.addWidget(self.title_label)
             self.header.addStretch(1)
-            outer.addLayout(self.header)
+            outer.addWidget(self._header_widget)
 
-        self.body = QVBoxLayout()
+        self._body_widget = QWidget(self)
+        self.body = QVBoxLayout(self._body_widget)
         self.body.setContentsMargins(0, 0, 0, 0)
         self.body.setSpacing(spacing)
-        outer.addLayout(self.body)
+        outer.addWidget(self._body_widget)
 
     def add_header_widget(self, widget: QWidget) -> None:
         """Añade un control a la derecha del título (por ejemplo, un botón +)."""
@@ -71,6 +87,44 @@ class Card(QFrame):
     def set_title(self, text: str) -> None:
         if self.title_label is not None:
             self.title_label.setText(text.upper())
+
+    def set_collapsible(self, collapsed: bool = False) -> None:
+        """Convierte la tarjeta en un bloque desplegable.
+
+        La cabecera permanece visible y el botón indica de forma inequívoca si
+        los ajustes están abiertos. Se puede llamar después de construir todo el
+        contenido de la tarjeta.
+        """
+        if self._collapse_button is None:
+            self._collapse_button = IconButton(
+                "chevron-down", "Comprimir esta sección", self,
+                button_size=24, size=13)
+            self._collapse_button.clicked.connect(
+                lambda: self.set_collapsed(not self._collapsed))
+            self.add_header_widget(self._collapse_button)
+            if self._header_widget is not None:
+                self._header_widget.setCursor(Qt.CursorShape.PointingHandCursor)
+                self._header_widget.setToolTip(
+                    "Haz clic para desplegar o comprimir esta sección")
+                self._header_widget.clicked.connect(
+                    lambda: self.set_collapsed(not self._collapsed))
+            if self.title_label is not None:
+                self.title_label.setAttribute(
+                    Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.set_collapsed(collapsed)
+
+    def set_collapsed(self, collapsed: bool) -> None:
+        self._collapsed = bool(collapsed)
+        self._body_widget.setVisible(not self._collapsed)
+        if self._collapse_button is not None:
+            self._collapse_button.set_icon_name(
+                "chevron-right" if self._collapsed else "chevron-down")
+            self._collapse_button.setToolTip(
+                "Desplegar esta sección" if self._collapsed
+                else "Comprimir esta sección")
+
+    def is_collapsed(self) -> bool:
+        return self._collapsed
 
 
 class SectionTitle(QLabel):

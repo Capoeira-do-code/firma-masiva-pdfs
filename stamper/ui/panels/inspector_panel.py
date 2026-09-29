@@ -361,6 +361,7 @@ class InspectorPanel(QWidget):
         self._opacity.slider.sliderReleased.connect(self._emit_placement)
         card.add(self._opacity)
 
+        card.set_collapsible(True)
         return card
 
     # ==================================================================

@@ -16,7 +16,8 @@ from PySide6.QtCore import QByteArray, Qt, QThreadPool, QTimer
 from PySide6.QtGui import (QAction, QCloseEvent, QKeySequence,
                            QPixmap, QResizeEvent)
 from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame,
-                               QHBoxLayout, QLabel, QMainWindow, QMessageBox,
+                               QHBoxLayout, QInputDialog, QLabel, QMainWindow,
+                               QMenu, QMessageBox,
                                QScrollArea, QSizePolicy, QSplitter, QStackedWidget,
                                QVBoxLayout, QWidget)
 
@@ -25,6 +26,8 @@ from ..core.batch import BatchProgress, BatchReport
 from ..core.geometry import Rect
 from ..core.images import SUPPORTED_SUFFIXES
 from ..core.models import ImageElement, TextElement
+from ..core.pages import (MAX_PAGE_NUMBER, MissingPagePolicy, PageScope,
+                          PageSelection)
 from ..core.placement import PlacementEngine
 from ..core.units import Unit, describe_page_size, mm_to_pt
 from ..services import reveal
@@ -41,6 +44,7 @@ from .panels.elements_panel import ElementsPanel
 from .panels.inspector_panel import InspectorPanel
 from .panels.output_panel import OutputPanel
 from .panels.pages_panel import PagesPanel
+from .panels.placement_mode_panel import PlacementModePanel
 from .panels.progress_panel import ProgressPanel
 from .panels.stamps_panel import StampsPanel
 from .theme import Space
@@ -211,13 +215,8 @@ class MainWindow(QMainWindow):
             "compare", "Vista previa final: dibuja la página tal y como quedará "
             "una vez estampada", toolbar, checkable=True)
         self.final_preview_button.toggled.connect(self._on_final_preview_toggled)
-        self.apply_all_button = LabeledButton("layers", "Aplicar a todos", toolbar)
-        self.apply_all_button.setToolTip(
-            "Comprueba esta configuración contra todos los documentos de la lista")
-        self.apply_all_button.clicked.connect(self._on_apply_all)
         bar.addWidget(self.original_button)
         bar.addWidget(self.final_preview_button)
-        bar.addWidget(self.apply_all_button)
         layout.addWidget(toolbar)
 
         # --- visor o estado vacío -------------------------------------
@@ -242,6 +241,7 @@ class MainWindow(QMainWindow):
         self.page_view.background_clicked.connect(
             lambda: self.controller.select_element(None))
         self.page_view.paths_dropped.connect(self._on_canvas_drop)
+        self.page_view.stamp_dropped.connect(self._on_library_stamp_drop)
         self.canvas_stack.addWidget(self.page_view)
         layout.addWidget(self.canvas_stack, 1)
 
@@ -281,13 +281,18 @@ class MainWindow(QMainWindow):
         holder_layout.setContentsMargins(Space.MD, Space.MD, Space.MD, Space.MD)
         holder_layout.setSpacing(Space.SM)
 
+        self.placement_mode_panel = PlacementModePanel(holder)
         self.elements_panel = ElementsPanel(holder)
         self.inspector_panel = InspectorPanel(holder)
+        # La página se elige desde el menú contextual del elemento. Este
+        # panel queda como adaptador interno para plantillas y políticas.
         self.pages_panel = PagesPanel(holder)
+        self.pages_panel.hide()
         self.stamps_panel = StampsPanel(holder)
         self.output_panel = OutputPanel(holder)
-        for panel in (self.elements_panel, self.inspector_panel, self.pages_panel,
-                      self.stamps_panel, self.output_panel):
+        for panel in (self.placement_mode_panel, self.elements_panel,
+                      self.stamps_panel,
+                      self.inspector_panel, self.output_panel):
             holder_layout.addWidget(panel)
         holder_layout.addStretch(1)
 
@@ -390,6 +395,7 @@ class MainWindow(QMainWindow):
         c.templates_changed.connect(self._refresh_templates)
         c.stamps_changed.connect(self._refresh_stamps)
         c.output_changed.connect(self.output_panel.set_config)
+        c.placement_mode_changed.connect(self.placement_mode_panel.set_mode)
         c.readiness_changed.connect(self._on_readiness)
         c.batch_started.connect(self._on_batch_started)
         c.batch_progress.connect(self._on_batch_progress)
@@ -434,6 +440,9 @@ class MainWindow(QMainWindow):
         e.reorder_requested.connect(self.controller.reorder)
         e.rename_requested.connect(self.controller.rename_element)
 
+        self.placement_mode_panel.mode_changed.connect(
+            self.controller.set_placement_mode)
+
         i = self.inspector_panel
         i.placement_preview.connect(self.controller.preview_placement)
         i.placement_edited.connect(
@@ -451,7 +460,7 @@ class MainWindow(QMainWindow):
             self.controller.set_missing_page_policy)
 
         s = self.stamps_panel
-        s.stamp_chosen.connect(self.controller.apply_stamp)
+        s.stamp_chosen.connect(self._apply_stamp_on_current_page)
         s.add_requested.connect(self._add_stamp_files)
         s.paste_requested.connect(self._paste_stamp)
         s.paths_dropped.connect(self.controller.add_stamp_files)
@@ -479,6 +488,7 @@ class MainWindow(QMainWindow):
             self.splitter.setSizes(sizes)
         self.documents_panel.set_include_subfolders(settings.include_subfolders)
         self.output_panel.set_config(self.controller.output)
+        self.placement_mode_panel.set_mode(self.controller.placement_mode)
         self.pages_panel.set_policy(self.controller.missing_page_policy)
         self.inspector_panel.set_unit(settings.unit)
         self._apply_guide_settings()
@@ -558,6 +568,8 @@ class MainWindow(QMainWindow):
                 item.signals.rotation_preview.connect(self._on_item_rotated)
                 item.signals.selected.connect(self.controller.select_element)
                 item.signals.double_clicked.connect(self._on_item_double_clicked)
+                item.signals.context_requested.connect(
+                    self._show_element_context_menu)
                 self.page_view.add_element_item(item)
             item.setZValue(float(z))
             self._refresh_item(item, element)
@@ -695,6 +707,81 @@ class MainWindow(QMainWindow):
         element = self.controller.element(element_id)
         if isinstance(element, ImageElement):
             self._change_element_image(element_id)
+
+    def _show_element_context_menu(self, element_id: str, global_position) -> None:
+        """Muestra las acciones habituales justo donde se está trabajando."""
+        element = self.controller.element(element_id)
+        if element is None:
+            return
+        self.controller.select_element(element_id)
+
+        menu = QMenu(self)
+        heading = menu.addAction(element.name or "Capa")
+        heading.setEnabled(False)
+
+        page_menu = menu.addMenu("Aplicar en página")
+        first = page_menu.addAction("Primera")
+        last = page_menu.addAction("Última")
+        visible_number = self.controller.page_index + 1
+        current = page_menu.addAction(f"Página visible ({visible_number})")
+        specific = page_menu.addAction("Página concreta…")
+        page_menu.addSeparator()
+        policy_menu = page_menu.addMenu("Si esa página no existe")
+        skip = policy_menu.addAction("Omitir el documento y avisar")
+        use_last = policy_menu.addAction("Usar la última disponible")
+
+        for action in (first, last, current, skip, use_last):
+            action.setCheckable(True)
+        first.setChecked(element.pages.scope is PageScope.FIRST)
+        last.setChecked(element.pages.scope is PageScope.LAST)
+        current.setChecked(
+            element.pages.scope is PageScope.SPECIFIC
+            and element.pages.page_number == visible_number)
+        skip.setChecked(
+            self.controller.missing_page_policy is MissingPagePolicy.SKIP_DOCUMENT)
+        use_last.setChecked(
+            self.controller.missing_page_policy is MissingPagePolicy.USE_LAST_PAGE)
+
+        menu.addSeparator()
+        duplicate = menu.addAction("Duplicar capa")
+        change = (menu.addAction("Cambiar imagen…")
+                  if isinstance(element, ImageElement) else None)
+        delete = menu.addAction("Eliminar capa")
+
+        chosen = menu.exec(global_position)
+        if chosen is first:
+            self._set_element_page(element_id, PageScope.FIRST)
+        elif chosen is last:
+            self._set_element_page(element_id, PageScope.LAST)
+        elif chosen is current:
+            self._set_element_page(
+                element_id, PageScope.SPECIFIC, visible_number)
+        elif chosen is specific:
+            initial = (element.pages.page_number
+                       if element.pages.scope is PageScope.SPECIFIC
+                       else visible_number)
+            number, accepted = QInputDialog.getInt(
+                self, "Página concreta", "Número de página:", initial,
+                1, MAX_PAGE_NUMBER)
+            if accepted:
+                self._set_element_page(element_id, PageScope.SPECIFIC, number)
+        elif chosen is skip:
+            self.controller.set_missing_page_policy(
+                MissingPagePolicy.SKIP_DOCUMENT)
+        elif chosen is use_last:
+            self.controller.set_missing_page_policy(
+                MissingPagePolicy.USE_LAST_PAGE)
+        elif chosen is duplicate:
+            self.controller.duplicate_element(element_id)
+        elif change is not None and chosen is change:
+            self._change_element_image(element_id)
+        elif chosen is delete:
+            self.controller.remove_element(element_id)
+
+    def _set_element_page(self, element_id: str, scope: PageScope,
+                          page_number: int = 1) -> None:
+        self.controller.update_pages(
+            element_id, PageSelection(scope, max(int(page_number), 1)))
 
     def _delete_selected_element(self) -> None:
         element_id = self.controller.selected_id
@@ -864,10 +951,6 @@ class MainWindow(QMainWindow):
             "Vista previa final: es la página realmente estampada." if enabled
             else "Vuelves al modo de edición.", "info", 1800)
 
-    def _on_apply_all(self) -> None:
-        summary = self.controller.validate_all_documents()
-        self._show_toast(summary, "info", 5000)
-
     # ==================================================================
     # Acciones de archivo
     # ==================================================================
@@ -906,7 +989,24 @@ class MainWindow(QMainWindow):
         if images:
             created = self.controller.add_stamp_files(images)
             if created and not self.controller.elements:
-                self.controller.apply_stamp(created[0])
+                self._apply_stamp_on_current_page(created[0])
+
+    def _apply_stamp_on_current_page(self, stamp_id: str):
+        """Coloca desde la biblioteca en la página que se está viendo."""
+        page_number = (self.controller.page_index + 1
+                       if self.controller.entry is not None else None)
+        return self.controller.apply_stamp(stamp_id, page_number=page_number)
+
+    def _on_library_stamp_drop(self, stamp_id: str, point: object) -> None:
+        """Crea una capa al arrastrar un sello guardado sobre el documento."""
+        if point is None:
+            self._show_toast("Suelta la firma dentro de la página.", "info")
+            return
+        target = self.controller.apply_stamp(
+            stamp_id, page_number=self.controller.page_index + 1,
+            force_new=True)
+        if target is not None:
+            self._move_element_to_point(target, point)
 
     def _on_canvas_drop(self, paths: list, point: object) -> None:
         """Algo se ha soltado sobre la página.
@@ -924,15 +1024,14 @@ class MainWindow(QMainWindow):
         created = self.controller.add_stamp_files(images)
         if not created:
             return
-        before = {element.id for element in self.controller.elements}
-        self.controller.apply_stamp(created[0])
+        target = self.controller.apply_stamp(
+            created[0], page_number=self.controller.page_index + 1,
+            force_new=True)
+        if point is None or target is None:
+            return
+        self._move_element_to_point(target, point)
 
-        if point is None:
-            return
-        added = [e for e in self.controller.elements if e.id not in before]
-        target = added[0] if added else self.controller.selected
-        if target is None:
-            return
+    def _move_element_to_point(self, target, point: object) -> None:
         placement = PlacementEngine.move_center_to(
             target.placement, point.x(), point.y(),
             self.controller.page_geometry(),
@@ -949,7 +1048,7 @@ class MainWindow(QMainWindow):
             return
         created = self.controller.add_stamp_files(files)
         if created:
-            self.controller.apply_stamp(created[0])
+            self._apply_stamp_on_current_page(created[0])
 
     def _add_stamp_files(self) -> None:
         start = (self.controller.settings.folder("last_image_folder")
@@ -962,7 +1061,7 @@ class MainWindow(QMainWindow):
     def _paste_stamp(self) -> None:
         stamp_id = self.controller.paste_stamp_from_clipboard()
         if stamp_id:
-            self.controller.apply_stamp(stamp_id)
+            self._apply_stamp_on_current_page(stamp_id)
 
     def _change_element_image(self, element_id: str) -> None:
         start = (self.controller.settings.folder("last_image_folder")
@@ -1144,6 +1243,7 @@ class MainWindow(QMainWindow):
 
     def _set_editing_enabled(self, enabled: bool) -> None:
         for widget in (self.documents_panel, self.elements_panel,
+                       self.placement_mode_panel,
                        self.inspector_panel, self.pages_panel, self.stamps_panel,
                        self.output_panel, self.process_button,
                        self.template_combo, self.template_button):
@@ -1201,7 +1301,8 @@ class MainWindow(QMainWindow):
                        self.controller.message,
                        self.controller.templates_changed,
                        self.controller.stamps_changed,
-                       self.controller.output_changed):
+                       self.controller.output_changed,
+                       self.controller.placement_mode_changed):
             try:
                 signal.disconnect()
             except (RuntimeError, TypeError):
