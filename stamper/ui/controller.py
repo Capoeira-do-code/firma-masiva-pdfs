@@ -11,6 +11,7 @@ El controlador tampoco hace el trabajo pesado: se lo pasa a ``PDFEngine``,
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Sequence
@@ -18,6 +19,7 @@ from typing import Sequence
 from PySide6.QtCore import QObject, QThreadPool, Signal
 from PySide6.QtGui import QGuiApplication, QPixmap, QUndoStack
 
+from .. import VERSION
 from ..core import images as img_utils
 from ..core.batch import BatchProcessor, BatchReport, ItemResult
 from ..core.errors import ImageLoadError
@@ -37,14 +39,27 @@ from ..services.log import ActivityLog
 from ..services.settings_store import SettingsStore
 from ..services.stamp_library import StampLibrary
 from ..services.template_manager import TemplateManager
+from ..services.updater import (GitHubUpdater, PreparedUpdate, UpdateError,
+                                UpdateInfo)
 from .documents_model import DocumentEntry, DocumentsModel
 from .undo import (AddElementCommand, ElementSnapshotCommand, RemoveElementCommand,
                    ReorderElementsCommand, ReplaceAllCommand)
-from .workers import BatchWorker, MetadataResult, MetadataTask
+from .workers import (BatchWorker, MetadataResult, MetadataTask,
+                      PdfDiscoveryTask, UpdateCheckTask, UpdateDownloadTask)
 
 # Los metadatos se leen por grupos: 1000 archivos generan 40 tareas en lugar de
 # 1000, lo que mantiene la interfaz fluida al soltar una carpeta entera.
 METADATA_CHUNK = 25
+
+
+@dataclass(slots=True)
+class _DiscoveryState:
+    task: PdfDiscoveryTask
+    found: int = 0
+    folders: int = 0
+    added: int = 0
+    skipped: int = 0
+    errors: int = 0
 
 
 class AppController(QObject):
@@ -66,6 +81,8 @@ class AppController(QObject):
     batch_item = Signal(object)
     batch_finished = Signal(object)
     batch_failed = Signal(str)
+    discovery_progress = Signal(bool, int, int)  # activo, PDFs, carpetas
+    update_ready = Signal(object)               # PreparedUpdate
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -76,6 +93,7 @@ class AppController(QObject):
         self.library = StampLibrary()
         self.templates = TemplateManager()
         self.history = BatchHistory()
+        self.updater = GitHubUpdater(VERSION)
         self.engine = PDFEngine(max_stamp_dpi=self.settings.max_stamp_dpi)
         self.documents = DocumentsModel(self)
         self.undo_stack = QUndoStack(self)
@@ -90,11 +108,20 @@ class AppController(QObject):
         self._template_name = str(self.settings.get("active_template", ""))
         self._pool = QThreadPool.globalInstance()
         self._batch: BatchWorker | None = None
+        self._discoveries: dict[str, _DiscoveryState] = {}
+        self._update_busy = False
+        self._update_manual = False
         self._aspect_cache: dict[str, float | None] = {}
         self._individual_defaults: dict[
             str, tuple[Placement, PageSelection]] = {}
         self._document_layouts: dict[
             str, dict[str, tuple[Placement, PageSelection]]] = {}
+        # Una plantilla es la unidad persistente del trabajo de edición.  La
+        # instantánea permite detectar cambios reales (también al deshacerlos)
+        # sin depender del índice de QUndoStack, ya que salida y política de
+        # páginas no pasan por esa pila.
+        self._saved_template_snapshot = self._template_snapshot()
+        self._template_content_is_saved = False
 
         self.documents.countChanged.connect(lambda _: self._emit_readiness())
         self.undo_stack.indexChanged.connect(lambda _: self._emit_readiness())
@@ -143,6 +170,41 @@ class AppController(QObject):
         return self._template_name
 
     @property
+    def has_unsaved_changes(self) -> bool:
+        """Si la configuración editable difiere de su última plantilla.
+
+        Los PDFs de entrada no forman parte de una plantilla y los ajustes
+        generales se guardan al cambiarlos.  Por eso el aviso se limita al
+        trabajo que sí se puede conservar: elementos, colocación, páginas y
+        configuración de salida.
+        """
+        # Una sesión vacía no necesita un aviso aunque el usuario haya tocado
+        # un ajuste que SettingsStore ya ha persistido por su cuenta.
+        if not self._elements and not self._template_content_is_saved:
+            return False
+        return (not self._template_content_is_saved
+                or self._template_snapshot() != self._saved_template_snapshot)
+
+    @property
+    def can_update_active_template(self) -> bool:
+        """Si Guardar puede sobrescribir con seguridad la plantilla activa."""
+        return (self._template_content_is_saved
+                and bool(self._template_name)
+                and self.templates.exists(self._template_name))
+
+    def _template_snapshot(self) -> dict:
+        """Representación estable de todo lo que guarda una plantilla."""
+        return {
+            "elements": [element.to_dict() for element in self._elements],
+            "output": self._output.to_dict(),
+            "missing_page_policy": self._policy.value,
+        }
+
+    def _mark_template_saved(self) -> None:
+        self._saved_template_snapshot = self._template_snapshot()
+        self._template_content_is_saved = True
+
+    @property
     def unit(self) -> Unit:
         return self.settings.unit
 
@@ -184,9 +246,96 @@ class AppController(QObject):
         """Añade PDFs y carpetas. Devuelve cuantos documentos nuevos hay."""
         recursive = self.settings.include_subfolders
         found = self.engine.collect_pdfs(raw_paths, recursive=recursive)
+        return self._add_discovered_paths(found)
+
+    def add_paths_async(self, raw_paths: Sequence[str | Path]) -> None:
+        """Busca PDFs en segundo plano y los añade mientras aparecen."""
+        paths = list(raw_paths)
+        if not paths:
+            return
+        # El diálogo debe volver a abrirse en la carpeta elegida incluso si el
+        # árbol está vacío o tarda bastante en producir el primer PDF.
+        first = Path(paths[0])
+        self.settings.remember_folder(
+            "last_pdf_folder", first if first.is_dir() else first.parent)
+        self.message.emit("Buscando documentos PDF en la carpeta…", "info")
+        task = PdfDiscoveryTask(
+            self.engine, paths, recursive=self.settings.include_subfolders)
+        self._discoveries[task.job_id] = _DiscoveryState(task)
+        task.signals.batch.connect(self._on_discovery_batch)
+        task.signals.progress.connect(self._on_discovery_progress)
+        task.signals.finished.connect(self._on_discovery_finished)
+        task.signals.failed.connect(self._on_discovery_failed)
+        self._emit_discovery_progress()
+        self._pool.start(task)
+
+    def _on_discovery_batch(self, job_id: str, found: list[Path]) -> None:
+        """Inserta un lote sin esperar a que termine el árbol completo."""
+        state = self._discoveries.get(job_id)
+        if state is None or not found:
+            return
+        added = self.documents.add_paths(found)
+        state.added += len(added)
+        state.skipped += len(found) - len(added)
+        if added:
+            self._scan_metadata(added)
+        self._emit_readiness()
+
+    def _on_discovery_progress(self, job_id: str, found: int,
+                               folders: int) -> None:
+        state = self._discoveries.get(job_id)
+        if state is None:
+            return
+        state.found = found
+        state.folders = folders
+        self._emit_discovery_progress()
+
+    def _emit_discovery_progress(self) -> None:
+        states = list(self._discoveries.values())
+        self.discovery_progress.emit(
+            bool(states),
+            sum(state.found for state in states),
+            sum(state.folders for state in states))
+
+    def _on_discovery_finished(self, job_id: str, found: int, folders: int,
+                               errors: int, cancelled: bool) -> None:
+        state = self._discoveries.pop(job_id, None)
+        if state is None:
+            return
+        state.found = found
+        state.folders = folders
+        state.errors = errors
+        self._emit_discovery_progress()
+        if cancelled:
+            return
+
+        if state.added:
+            unit = "documento" if state.added == 1 else "documentos"
+            text = f"{state.added} {unit} añadidos"
+            if state.skipped:
+                text += f" ({state.skipped} ya estaban en la lista)"
+            if errors:
+                text += f" · {errors} carpetas no accesibles"
+            self.message.emit(text, "warning" if errors else "success")
+        elif found:
+            self.message.emit(
+                "Esos documentos ya estaban en la lista.", "info")
+        else:
+            text = "No se ha encontrado ningún PDF en la selección."
+            if errors:
+                text += f" No se pudieron revisar {errors} carpetas."
+            self.message.emit(text, "warning")
+
+    def _on_discovery_failed(self, job_id: str, error: str) -> None:
+        self._discoveries.pop(job_id, None)
+        self._emit_discovery_progress()
+        self.message.emit(error, "danger")
+
+    def _add_discovered_paths(self, found: Sequence[Path]) -> int:
+        """Incorpora una búsqueda ya terminada y lanza los metadatos."""
         if not found:
             self.message.emit(
-                "No se ha encontrado ningún PDF en lo que has soltado.", "warning")
+                "No se ha encontrado ningún PDF en la selección.", "warning")
             return 0
         added = self.documents.add_paths(found)
         skipped = len(found) - len(added)
@@ -223,6 +372,9 @@ class AppController(QObject):
             entry = self.documents.entry(row)
             if entry is not None:
                 self._entry = entry
+                if entry.page_count:
+                    self._page_index = min(
+                        self._page_index, entry.page_count - 1)
                 self.document_changed.emit(entry)
         self._emit_readiness()
 
@@ -230,7 +382,10 @@ class AppController(QObject):
         if self._placement_mode is BatchPlacementMode.PER_DOCUMENT:
             self._capture_current_document_layout()
         self._entry = entry
-        self._page_index = 0
+        # Al recorrer el lote interesa comparar la misma página entre PDFs.
+        # Solo se limita el índice cuando el nuevo documento tiene menos hojas.
+        if entry is not None and entry.page_count:
+            self._page_index = min(self._page_index, entry.page_count - 1)
         layout_changed = False
         if (entry is not None
                 and self._placement_mode is BatchPlacementMode.PER_DOCUMENT):
@@ -836,6 +991,97 @@ class AppController(QObject):
         return OutputNamer(self._output).target_folder(source)
 
     # ==================================================================
+    # Actualizaciones
+    # ==================================================================
+    def check_for_updates(self, *, manual: bool = False) -> bool:
+        """Comprueba la última release privada y la prepara si es más nueva."""
+        if self._update_busy:
+            if manual:
+                self.message.emit("Ya se está comprobando la actualización.", "info")
+            return False
+        if not self.settings.auto_updates and not manual:
+            return False
+        if not self.updater.supported:
+            if manual:
+                self.message.emit(
+                    "La actualización automática está disponible en macOS.", "info")
+            return False
+        try:
+            token = self.updater.credentials.load()
+        except UpdateError as exc:
+            if manual:
+                self.message.emit(str(exc), "warning")
+            else:
+                self.log.warning(f"Actualizador: {exc}")
+            return False
+        if not token:
+            if manual:
+                self.message.emit(
+                    "Guarda primero un token de GitHub en Configuración.", "warning")
+            return False
+
+        self._update_busy = True
+        self._update_manual = bool(manual)
+        if manual:
+            self.message.emit("Buscando actualizaciones…", "info")
+        task = UpdateCheckTask(self.updater, token)
+        task.signals.finished.connect(self._on_update_checked)
+        task.signals.failed.connect(self._on_update_failed)
+        self._pool.start(task)
+        return True
+
+    def _on_update_checked(self, info: UpdateInfo | None) -> None:
+        if info is None:
+            self._update_busy = False
+            if self._update_manual:
+                self.message.emit(
+                    f"Ya tienes la versión más reciente ({VERSION}).", "success")
+            self._update_manual = False
+            return
+        try:
+            token = self.updater.credentials.load()
+        except UpdateError as exc:
+            self._on_update_failed(str(exc))
+            return
+        if not token:
+            self._on_update_failed(
+                "El token de GitHub ya no está disponible en el Llavero.")
+            return
+        self.log.info(f"Actualización {info.version} disponible; descargando")
+        self.message.emit(
+            f"Descargando la actualización {info.version}…", "info")
+        task = UpdateDownloadTask(self.updater, info, token)
+        task.signals.finished.connect(self._on_update_prepared)
+        task.signals.failed.connect(self._on_update_failed)
+        self._pool.start(task)
+
+    def _on_update_prepared(self, prepared: PreparedUpdate) -> None:
+        self._update_busy = False
+        self._update_manual = False
+        self.log.info(
+            f"Actualización {prepared.info.version} descargada y verificada")
+        self.update_ready.emit(prepared)
+
+    def _on_update_failed(self, message: str) -> None:
+        manual = self._update_manual
+        self._update_busy = False
+        self._update_manual = False
+        self.log.warning(f"Actualizador: {message}")
+        if manual:
+            self.message.emit(message, "warning")
+
+    def install_update(self, prepared: PreparedUpdate) -> bool:
+        try:
+            self.updater.launch_installer(prepared)
+        except UpdateError as exc:
+            self.log.error(f"Actualizador: {exc}")
+            self.message.emit(str(exc), "danger")
+            return False
+        self.log.info(
+            f"Instalando la actualización {prepared.info.version} al cerrar")
+        return True
+
+    # ==================================================================
     # Plantillas
     # ==================================================================
     def current_template(self, name: str = "") -> Template:
@@ -844,11 +1090,11 @@ class AppController(QObject):
                         output=self._output.copy(),
                         missing_page_policy=self._policy)
 
-    def save_template(self, name: str) -> bool:
+    def save_template(self, name: str, *, allow_empty: bool = False) -> bool:
         cleaned = (name or "").strip()
         if not cleaned:
             return False
-        if not self._elements:
+        if not self._elements and not allow_empty:
             self.message.emit("Añade al menos un elemento antes de guardar la "
                               "plantilla.", "warning")
             return False
@@ -858,6 +1104,7 @@ class AppController(QObject):
             return False
         self._template_name = entry.name
         self.settings.set("active_template", entry.name)
+        self._mark_template_saved()
         self.templates_changed.emit()
         self.message.emit(f"Plantilla '{entry.name}' guardada", "success")
         return True
@@ -886,6 +1133,7 @@ class AppController(QObject):
         self._template_name = template.name
         self.settings.set("active_template", template.name)
         self._aspect_cache.clear()
+        self._mark_template_saved()
         if missing:
             names = ", ".join(missing)
             self.message.emit(
@@ -917,6 +1165,7 @@ class AppController(QObject):
             if self._template_name == name:
                 self._template_name = ""
                 self.settings.set("active_template", "")
+                self._template_content_is_saved = False
             self.templates_changed.emit()
             self.message.emit(f"Plantilla '{name}' eliminada", "info")
 
@@ -1154,6 +1403,8 @@ class AppController(QObject):
     def shutdown(self) -> None:
         """Guarda los ajustes y suelta los recursos."""
         self.wait_for_batch(4000)
+        for state in self._discoveries.values():
+            state.task.cancel()
         # Las tareas de renderizado en vuelo terminarian emitiendo señales hacia
         # widgets ya destruidos, así que se espera a que el pool se vacie.
         self._pool.waitForDone(3000)

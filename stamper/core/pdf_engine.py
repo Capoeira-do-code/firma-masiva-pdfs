@@ -34,7 +34,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable, Iterator, Sequence
+from typing import Callable, Iterable, Iterator, Sequence
 
 import pymupdf
 
@@ -685,6 +685,60 @@ class PDFEngine:
     # Utilidades
     # ------------------------------------------------------------------
     @staticmethod
+    def iter_pdfs(
+        folder: str | os.PathLike[str], *, recursive: bool = False,
+        on_directory: Callable[[Path], None] | None = None,
+        on_error: Callable[[Path, OSError], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> Iterator[Path]:
+        """Recorre una carpeta produciendo PDFs en cuanto se encuentran.
+
+        ``os.scandir`` evita el coste de ``Path.glob("**/*")``, que construía
+        y comprobaba todos los elementos del árbol antes de que la interfaz
+        pudiera mostrar el primer resultado. No se siguen enlaces de carpetas
+        para impedir ciclos y se omiten subcarpetas ocultas.
+        """
+        base = Path(folder)
+        if not base.is_dir():
+            return
+
+        pending = [base]
+        while pending:
+            if should_stop is not None and should_stop():
+                return
+            current = pending.pop()
+            if on_directory is not None:
+                on_directory(current)
+            subdirectories: list[Path] = []
+            try:
+                with os.scandir(current) as entries:
+                    for entry in entries:
+                        if should_stop is not None and should_stop():
+                            return
+                        name = entry.name
+                        if name.startswith(".") or name.startswith("~$"):
+                            continue
+                        try:
+                            if (entry.is_file(follow_symlinks=True)
+                                    and name.lower().endswith(".pdf")):
+                                yield Path(entry.path)
+                            elif (recursive
+                                  and entry.is_dir(follow_symlinks=False)):
+                                subdirectories.append(Path(entry.path))
+                        except OSError as exc:
+                            if on_error is not None:
+                                on_error(Path(entry.path), exc)
+            except OSError as exc:
+                if on_error is not None:
+                    on_error(current, exc)
+                continue
+
+            # Solo se ordenan las carpetas, no todos los archivos del árbol.
+            # La pila se invierte para recorrerlas en orden natural.
+            subdirectories.sort(key=lambda path: path.name.lower(), reverse=True)
+            pending.extend(subdirectories)
+
+    @staticmethod
     def find_pdfs(folder: str | os.PathLike[str], *, recursive: bool = False
                   ) -> list[Path]:
         """Busca PDFs en una carpeta, opcionalmente con subcarpetas.
@@ -693,39 +747,41 @@ class PDFEngine:
         (``~$`` de Office, ``.`` inicial), que de otro modo aparecerán en la
         lista como documentos dañados.
         """
-        base = Path(folder)
-        if not base.is_dir():
-            return []
-        pattern = "**/*" if recursive else "*"
-        found: list[Path] = []
-        for candidate in base.glob(pattern):
-            if not candidate.is_file():
+        return sorted(PDFEngine.iter_pdfs(folder, recursive=recursive),
+                      key=lambda path: str(path).lower())
+
+    @staticmethod
+    def iter_collect_pdfs(
+        paths: Iterable[str | os.PathLike[str]], *, recursive: bool = True,
+        on_directory: Callable[[Path], None] | None = None,
+        on_error: Callable[[Path, OSError], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> Iterator[Path]:
+        """Normaliza archivos y carpetas y entrega cada PDF progresivamente."""
+        seen: set[str] = set()
+        for raw in paths:
+            if should_stop is not None and should_stop():
+                return
+            candidate = Path(raw)
+            if candidate.is_dir():
+                found = PDFEngine.iter_pdfs(
+                    candidate, recursive=recursive,
+                    on_directory=on_directory, on_error=on_error,
+                    should_stop=should_stop)
+            elif candidate.suffix.lower() == ".pdf" and candidate.is_file():
+                found = iter((candidate,))
+            else:
                 continue
-            if candidate.suffix.lower() != ".pdf":
-                continue
-            name = candidate.name
-            if name.startswith(".") or name.startswith("~$"):
-                continue
-            found.append(candidate)
-        return sorted(found, key=lambda p: str(p).lower())
+            for item in found:
+                key = os.path.normcase(os.path.abspath(os.fspath(item)))
+                if key not in seen:
+                    seen.add(key)
+                    yield item
 
     @staticmethod
     def collect_pdfs(paths: Iterable[str | os.PathLike[str]], *,
                      recursive: bool = True) -> list[Path]:
         """Normaliza una mezcla de archivos y carpetas a una lista de PDFs."""
-        result: list[Path] = []
-        seen: set[str] = set()
-        for raw in paths:
-            candidate = Path(raw)
-            if candidate.is_dir():
-                found = PDFEngine.find_pdfs(candidate, recursive=recursive)
-            elif candidate.suffix.lower() == ".pdf" and candidate.is_file():
-                found = [candidate]
-            else:
-                continue
-            for item in found:
-                key = os.path.normcase(str(item.resolve() if item.exists() else item))
-                if key not in seen:
-                    seen.add(key)
-                    result.append(item)
-        return result
+        return sorted(
+            PDFEngine.iter_collect_pdfs(paths, recursive=recursive),
+            key=lambda path: str(path).lower())

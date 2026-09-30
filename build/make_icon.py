@@ -36,32 +36,15 @@ SIZES_ICNS = ((16, "16x16"), (32, "16x16@2x"), (32, "32x32"), (64, "32x32@2x"),
               (512, "256x256@2x"), (512, "512x512"), (1024, "512x512@2x"))
 
 
-def render(size: int) -> "Image.Image":
+def render(size: int, *, canvas_inset_ratio: float = 0.0) -> "Image.Image":
     """Dibuja el icono al tamaño pedido y lo devuelve como imagen de Pillow."""
     from PIL import Image
-    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRectF, Qt
-    from PySide6.QtGui import QColor, QImage, QPainter
-    from PySide6.QtSvg import QSvgRenderer
+    from PySide6.QtCore import QBuffer, QIODevice
 
     from stamper.ui import icons
-    from stamper.ui.theme import LIGHT
 
-    image = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
-    image.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(image)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-
-    radius = size * 0.22
-    painter.setBrush(QColor(LIGHT.accent))
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.drawRoundedRect(QRectF(0, 0, size, size), radius, radius)
-
-    inset = size * 0.18
-    renderer = QSvgRenderer(QByteArray(
-        icons.svg_source("stamp", "#FFFFFF", stroke_width=2.1).encode("utf-8")))
-    renderer.render(painter, QRectF(inset, inset, size - 2 * inset,
-                                    size - 2 * inset))
-    painter.end()
+    image = icons.app_icon_image(
+        size, outer_inset_ratio=canvas_inset_ratio)
 
     buffer = QBuffer()
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
@@ -81,6 +64,8 @@ def main() -> int:
               "    python -m pip install -r requirements-dev.txt", file=sys.stderr)
         return 2
 
+    from stamper.ui.icons import MACOS_APP_ICON_INSET_RATIO
+
     app = QApplication.instance() or QApplication([])
 
     OUTPUT.mkdir(parents=True, exist_ok=True)
@@ -98,7 +83,8 @@ def main() -> int:
     iconset = OUTPUT / "icon.iconset"
     iconset.mkdir(exist_ok=True)
     for size, name in SIZES_ICNS:
-        render(size).save(iconset / f"icon_{name}.png")
+        render(size, canvas_inset_ratio=MACOS_APP_ICON_INSET_RATIO).save(
+            iconset / f"icon_{name}.png")
     print(f"  icon.iconset/       {len(SIZES_ICNS)} imágenes")
 
     if sys.platform == "darwin":

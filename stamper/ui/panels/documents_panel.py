@@ -39,6 +39,9 @@ class DocumentsPanel(QFrame):
         self.setObjectName("Sidebar")
         self.setAcceptDrops(True)
         self._model = model
+        self._discovery_active = False
+        self._discovery_found = 0
+        self._discovery_folders = 0
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(Space.MD, Space.MD, Space.MD, Space.MD)
@@ -148,14 +151,16 @@ class DocumentsPanel(QFrame):
 
     def _refresh_summary(self) -> None:
         count = self._model.rowCount()
-        if not count:
-            self._summary.setText("")
+        if not count and not self._discovery_active:
+            self._summary.clear()
             return
         pages = self._model.total_pages()
-        unit = "documento" if count == 1 else "documentos"
-        text = f"{count} {unit}"
-        if pages:
-            text += f"  ·  {pages} pag." if pages != 1 else "  ·  1 pag."
+        text = ""
+        if count:
+            unit = "documento" if count == 1 else "documentos"
+            text = f"{count} {unit}"
+            if pages:
+                text += f"  ·  {pages} pag." if pages != 1 else "  ·  1 pag."
         counts = self._model.status_counts()
         extras = []
         if counts[ItemStatus.DONE]:
@@ -166,7 +171,21 @@ class DocumentsPanel(QFrame):
             extras.append(f"{counts[ItemStatus.SKIPPED]} omitidos")
         if extras:
             text += "  ·  " + ", ".join(extras)
+        if self._discovery_active:
+            scanning = f"Buscando… {self._discovery_folders} carpetas"
+            if self._discovery_found:
+                scanning += f" · {self._discovery_found} PDF"
+            text += ("\n" if text else "") + scanning
         self._summary.setText(text)
+
+    def set_discovery_progress(self, active: bool, found: int,
+                               folders: int) -> None:
+        """Muestra actividad real durante recorridos de carpetas grandes."""
+        self._discovery_active = bool(active)
+        self._discovery_found = max(int(found), 0)
+        self._discovery_folders = max(int(folders), 0)
+        self._summary.setWordWrap(self._discovery_active)
+        self._refresh_summary()
 
     # ------------------------------------------------------------------
     # Selección

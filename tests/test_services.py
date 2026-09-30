@@ -77,6 +77,7 @@ def test_settings_persist_between_instances(home):
     first.unit = Unit.CM
     first.include_subfolders = False
     first.max_stamp_dpi = 900.0
+    first.auto_updates = False
     output = first.output
     output.filename_template = "{filename}_SELLADO"
     output.conflict = ConflictPolicy.SKIP
@@ -87,6 +88,7 @@ def test_settings_persist_between_instances(home):
     assert second.unit is Unit.CM
     assert second.include_subfolders is False
     assert second.max_stamp_dpi == 900.0
+    assert second.auto_updates is False
     assert second.output.filename_template == "{filename}_SELLADO"
     assert second.output.conflict is ConflictPolicy.SKIP
 

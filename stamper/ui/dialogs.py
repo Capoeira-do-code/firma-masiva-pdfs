@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog
                                QPlainTextEdit, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
+from .. import VERSION
 from ..core.batch import BatchReport
 from ..core.errors import ImageLoadError
 from ..core.images import (load_image, remove_white_background)
@@ -27,6 +28,7 @@ from ..services import reveal
 from ..services.history import BatchHistory
 from ..services.log import ActivityLog
 from ..services.settings_store import SettingsStore, Theme
+from ..services.updater import UpdateCredentials, UpdateError
 from . import theme
 from .theme import Radius, Space, mono_font
 from .widgets import Card, FieldLabel, Hint, LabeledButton, SectionTitle, SliderField
@@ -436,14 +438,17 @@ class SettingsDialog(QDialog):
     unit_changed = Signal(object)
     show_log_requested = Signal()
     show_history_requested = Signal()
+    check_updates_requested = Signal()
 
     def __init__(self, settings: SettingsStore, log: ActivityLog,
-                 parent: QWidget | None = None) -> None:
+                 parent: QWidget | None = None, *,
+                 credentials: UpdateCredentials | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Configuración")
         self.setModal(True)
         self.resize(500, 0)
         self._settings = settings
+        self._credentials = credentials or UpdateCredentials()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(Space.LG, Space.LG, Space.LG, Space.LG)
@@ -513,6 +518,49 @@ class SettingsDialog(QDialog):
             "documento se conservan intactos."))
         layout.addWidget(quality)
 
+        # --- actualizaciones -----------------------------------------
+        updates = Card("Actualizaciones")
+        self._auto_updates = QPushButton(
+            "Buscar e instalar actualizaciones al iniciar", updates)
+        self._auto_updates.setCheckable(True)
+        self._auto_updates.setObjectName("Chip")
+        self._auto_updates.setChecked(settings.auto_updates)
+        self._auto_updates.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._auto_updates.toggled.connect(
+            lambda value: setattr(settings, "auto_updates", value))
+        updates.add(self._auto_updates)
+
+        token_row = QHBoxLayout()
+        token_row.setSpacing(Space.XS)
+        self._update_token = QLineEdit(updates)
+        self._update_token.setEchoMode(QLineEdit.EchoMode.Password)
+        self._update_token.setPlaceholderText(
+            "Token fine-grained de GitHub (Contents: Read-only)")
+        self._update_token.setToolTip(
+            "El token se guarda en el Llavero de macOS, nunca en ajustes.json")
+        self._update_token.returnPressed.connect(self._save_update_token)
+        save_token = LabeledButton("save", "Guardar en el Llavero", updates)
+        save_token.clicked.connect(self._save_update_token)
+        remove_token = LabeledButton("trash", "Quitar", updates, danger=True)
+        remove_token.clicked.connect(self._remove_update_token)
+        token_row.addWidget(self._update_token, 1)
+        token_row.addWidget(save_token)
+        token_row.addWidget(remove_token)
+        updates.add_layout(token_row)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(Space.XS)
+        check = LabeledButton("refresh", "Comprobar ahora", updates)
+        check.clicked.connect(self._check_updates)
+        actions.addWidget(check)
+        actions.addStretch(1)
+        actions.addWidget(Hint(f"Versión instalada: {VERSION}"))
+        updates.add_layout(actions)
+        self._update_status = Hint("")
+        updates.add(self._update_status)
+        self._refresh_update_status()
+        layout.addWidget(updates)
+
         # --- datos -----------------------------------------------------
         data = Card("Datos y registro")
         log_button = LabeledButton("list", "Ver el registro de actividad", data)
@@ -533,8 +581,8 @@ class SettingsDialog(QDialog):
         layout.addWidget(data)
 
         privacy = Hint(
-            "Todo el proceso es local. Los PDFs no se envían a ningún servidor y "
-            "la aplicación funciona sin conexión a Internet.")
+            "Los PDFs siempre se procesan en local y nunca se envían. La única "
+            "conexión opcional es con GitHub para comprobar actualizaciones.")
         privacy.setObjectName("Success")
         layout.addWidget(privacy)
 
@@ -543,6 +591,49 @@ class SettingsDialog(QDialog):
         buttons.rejected.connect(self.accept)
         buttons.accepted.connect(self.accept)
         layout.addWidget(buttons)
+
+    def _refresh_update_status(self, message: str = "") -> None:
+        if message:
+            self._update_status.setText(message)
+            return
+        if not self._credentials.available:
+            self._update_status.setText(
+                "El almacenamiento seguro del token no está disponible.")
+        elif self._credentials.has_token():
+            self._update_status.setText(
+                "Token guardado de forma segura en el Llavero de macOS.")
+        else:
+            self._update_status.setText(
+                "Falta el token para acceder a las Releases del repositorio privado.")
+
+    def _save_update_token(self) -> None:
+        token = self._update_token.text().strip()
+        if not token:
+            self._refresh_update_status("Escribe un token antes de guardarlo.")
+            return
+        try:
+            self._credentials.save(token)
+        except UpdateError as exc:
+            self._refresh_update_status(str(exc))
+            return
+        self._update_token.clear()
+        self._refresh_update_status(
+            "Token guardado en el Llavero. Ya puedes comprobar la actualización.")
+
+    def _remove_update_token(self) -> None:
+        try:
+            removed = self._credentials.delete()
+        except UpdateError as exc:
+            self._refresh_update_status(str(exc))
+            return
+        self._update_token.clear()
+        self._refresh_update_status(
+            "Token eliminado del Llavero."
+            if removed else "No había ningún token guardado.")
+
+    def _check_updates(self) -> None:
+        self.accept()
+        self.check_updates_requested.emit()
 
 
 class TemplateManagerDialog(QDialog):

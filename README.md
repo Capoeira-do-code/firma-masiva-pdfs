@@ -4,8 +4,8 @@ Aplicación de escritorio para **sellar o firmar visualmente cientos de PDFs de
 una vez**. Colocas la firma una sola vez sobre un documento, compruebas cómo
 queda y pulsas procesar.
 
-Funciona **en local**, sin cuenta, sin API y sin conexión a Internet. Los PDFs
-no se suben a ningún sitio.
+Los PDFs se procesan **en local** y no se suben a ningún sitio. La conexión con
+GitHub se usa únicamente para las actualizaciones automáticas opcionales.
 
 - Windows 10/11 · macOS (Intel y Apple Silicon)
 - Interfaz nativa (PySide6/Qt), no es una web dentro de una ventana
@@ -28,6 +28,7 @@ no se suben a ningún sitio.
 - [Qué se conserva del PDF original](#qué-se-conserva-del-pdf-original)
 - [Rendimiento medido](#rendimiento-medido)
 - [Dónde guarda sus datos](#dónde-guarda-sus-datos)
+- [Actualizaciones automáticas](#actualizaciones-automáticas)
 - [Arquitectura](#arquitectura)
 - [Tests](#tests)
 - [Generar el ejecutable](#generar-el-ejecutable)
@@ -130,6 +131,8 @@ no se suben a ningún sitio.
 - Modo claro, oscuro o seguir el sistema
 - Registro de actividad consultable y exportable
 - Historial de lotes recientes (solo el resumen, nunca copias de documentos)
+- Actualización automática y verificada desde las Releases privadas de GitHub
+  (macOS; token guardado en el Llavero)
 
 ---
 
@@ -338,6 +341,19 @@ carpeta. Para una instalación portable, define la variable de entorno
 
 ---
 
+## Actualizaciones automáticas
+
+En macOS la aplicación puede buscar una versión nueva al arrancar, descargarla
+sin bloquear la interfaz, verificarla e instalarla al reiniciar. Como este
+repositorio es privado, el acceso se configura una sola vez desde
+*Configuración > Actualizaciones* y el token queda en el Llavero de macOS, no en
+el archivo de ajustes ni dentro del ejecutable.
+
+La guía para crear el token de solo lectura y publicar una release compatible
+está en [ACTUALIZACIONES.md](ACTUALIZACIONES.md).
+
+---
+
 ## Arquitectura
 
 ```
@@ -364,6 +380,7 @@ firma-masiva-pdfs/
 │   │   ├── template_manager.py plantillas (un archivo por plantilla)
 │   │   ├── history.py          lotes recientes
 │   │   ├── log.py              registro de actividad
+│   │   ├── updater.py          GitHub Releases, Llavero y reemplazo seguro
 │   │   └── reveal.py           abrir archivos y carpetas del sistema
 │   └── ui/                     PySide6
 │       ├── theme.py            paleta y hoja de estilos claro/oscuro
@@ -374,11 +391,11 @@ firma-masiva-pdfs/
 │       ├── documents_model.py  modelo y dibujado de la lista
 │       ├── controller.py       AppController: estado y operaciones
 │       ├── undo.py             deshacer por instantáneas
-│       ├── workers.py          hilos de renderizado, metadatos y lote
+│       ├── workers.py          hilos de renderizado, metadatos, updates y lote
 │       ├── dialogs.py          fondo blanco, registro, errores, plantillas…
 │       ├── main_window.py      la ventana
 │       └── panels/             documentos, elementos, inspector, página, salida, sellos, progreso
-├── tests/                      332 tests
+├── tests/                      más de 350 tests
 └── build/                      iconos, spec de PyInstaller y scripts
 ```
 

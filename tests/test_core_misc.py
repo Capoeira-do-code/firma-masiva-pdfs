@@ -13,6 +13,7 @@ from stamper.core.images import (apply_opacity, downscale_for_target, inspect_im
                                  remove_white_background, rotate_expand)
 from stamper.core.models import WhiteRemoval
 from stamper.core.pages import MissingPagePolicy, PageScope, PageSelection
+from stamper.core.pdf_engine import PDFEngine
 from stamper.core.units import (PT_PER_MM, Unit, describe_page_size, format_pt,
                                 mm_to_pt, pt_to_mm)
 from stamper.core.variables import (VariableContext, expand, unknown_variables)
@@ -75,6 +76,43 @@ def test_unknown_variables_are_left_visible():
 
 def test_expand_handles_empty_input():
     assert expand("", VariableContext.for_preview()) == ""
+
+
+# ---------------------------------------------------------------------------
+# Descubrimiento progresivo de PDFs
+# ---------------------------------------------------------------------------
+def test_pdf_discovery_is_recursive_fast_and_skips_hidden_trees(tmp_path):
+    root_pdf = tmp_path / "raiz.PDF"
+    nested_pdf = tmp_path / "clientes" / "2026" / "contrato.pdf"
+    hidden_pdf = tmp_path / ".cache" / "oculto.pdf"
+    ignored = tmp_path / "clientes" / "notas.txt"
+    nested_pdf.parent.mkdir(parents=True)
+    hidden_pdf.parent.mkdir()
+    for path in (root_pdf, nested_pdf, hidden_pdf, ignored):
+        path.write_bytes(b"x")
+
+    scanned: list[Path] = []
+    found = list(PDFEngine.iter_collect_pdfs(
+        [tmp_path], recursive=True, on_directory=scanned.append))
+
+    assert set(found) == {root_pdf, nested_pdf}
+    assert tmp_path in scanned
+    assert hidden_pdf.parent not in scanned
+
+
+def test_pdf_discovery_can_be_cancelled_between_directories(tmp_path):
+    for name in ("a", "b", "c"):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / f"{name}.pdf").write_bytes(b"x")
+    scanned: list[Path] = []
+
+    found = list(PDFEngine.iter_collect_pdfs(
+        [tmp_path], recursive=True, on_directory=scanned.append,
+        should_stop=lambda: len(scanned) >= 2))
+
+    assert len(scanned) == 2
+    assert len(found) <= 1
 
 
 # ---------------------------------------------------------------------------

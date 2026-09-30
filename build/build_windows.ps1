@@ -37,7 +37,7 @@ $workDir = Join-Path $buildDir "work"
 $outDir = Join-Path $buildDir "out"
 $exeName = "FirmaMasivaPDF"
 $appName = "Firma Masiva PDF"
-$version = "1.0.0"
+$version = "1.1.0"
 
 function Write-Step([string]$text) {
     Write-Host ""
@@ -246,7 +246,7 @@ VSVersionInfo(
         StringStruct('OriginalFilename', '$exeName.exe'),
         StringStruct('ProductName', '$appName'),
         StringStruct('ProductVersion', '$version'),
-        StringStruct('LegalCopyright', 'Uso local. No envía datos a Internet.')])]),
+        StringStruct('LegalCopyright', 'Los PDFs se procesan siempre en local.')])]),
     VarFileInfo([VarStruct('Translation', [1034, 1200])])
   ]
 )

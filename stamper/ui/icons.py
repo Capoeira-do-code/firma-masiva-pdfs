@@ -11,8 +11,15 @@ from __future__ import annotations
 from functools import lru_cache
 
 from PySide6.QtCore import QByteArray, QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
+from PySide6.QtGui import (QColor, QIcon, QImage, QLinearGradient, QPainter,
+                           QPainterPath, QPen, QPixmap, QRadialGradient)
 from PySide6.QtSvg import QSvgRenderer
+
+# El Dock reserva la misma celda para todos los iconos, pero una silueta cuadrada
+# y luminosa se percibe mayor que las formas oscuras o irregulares. Un 9 % de
+# margen por lado deja una huella visible del 82 %, igual a la de los iconos
+# nativos que aparecen a su lado (y corrige el exceso observado a 1/16).
+MACOS_APP_ICON_INSET_RATIO = 0.09
 
 # Trazados con caja 0 0 24 24, estilo lineal de 2 px: legibles a 16 px y
 # coherentes entre si.
@@ -200,24 +207,114 @@ def icon(name: str, colour: str, size: int = 18,
 
 def app_icon(accent: str, background: str = "#FFFFFF") -> QIcon:
     """Icono de la aplicación, generado para la barra de tareas y el Dock."""
+    import sys
+
+    del accent, background       # el icono de marca no cambia con el tema
     result = QIcon()
     for size in (16, 24, 32, 48, 64, 128, 256):
-        image = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
-        image.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(image)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        radius = size * 0.22
-        painter.setBrush(QColor(accent))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawRoundedRect(QRectF(0, 0, size, size), radius, radius)
-        inset = size * 0.18
-        renderer = QSvgRenderer(QByteArray(
-            svg_source("stamp", background, stroke_width=2.1).encode("utf-8")))
-        renderer.render(painter, QRectF(inset, inset, size - 2 * inset,
-                                       size - 2 * inset))
-        painter.end()
+        inset = MACOS_APP_ICON_INSET_RATIO if sys.platform == "darwin" else 0.0
+        image = app_icon_image(size, outer_inset_ratio=inset)
         result.addPixmap(QPixmap.fromImage(image))
     return result
+
+
+def app_icon_image(size: int, *, outer_inset_ratio: float = 0.0) -> QImage:
+    """Renderiza el icono de marca con capas translúcidas tipo Liquid Glass.
+
+    El símbolo central es exactamente el trazado ``stamp`` de este módulo. Las
+    demás capas solo aportan fondo, refracción y luz; no introducen otro icono.
+    """
+    size = max(int(size), 1)
+    image = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+    outer = size * max(float(outer_inset_ratio), 0.0)
+    side = max(size - 2 * outer, 1.0)
+    bounds = QRectF(outer, outer, side, side)
+    radius = side * 0.225
+    mask = QPainterPath()
+    mask.addRoundedRect(bounds, radius, radius)
+
+    # Fondo de marca: un gradiente saturado que sigue siendo legible a 16 px.
+    background = QLinearGradient(bounds.topLeft(), bounds.bottomRight())
+    background.setColorAt(0.0, QColor("#9EA7FF"))
+    background.setColorAt(0.38, QColor("#665FF1"))
+    background.setColorAt(0.72, QColor("#4938D1"))
+    background.setColorAt(1.0, QColor("#281993"))
+    painter.fillPath(mask, background)
+    painter.save()
+    painter.setClipPath(mask)
+
+    # Luz ambiental en dos capas semitransparentes.
+    cyan = QRadialGradient(
+        outer + side * 0.18, outer + side * 0.12, side * 0.74)
+    cyan.setColorAt(0.0, QColor(132, 244, 255, 150))
+    cyan.setColorAt(0.55, QColor(101, 210, 255, 55))
+    cyan.setColorAt(1.0, QColor(101, 210, 255, 0))
+    painter.fillRect(bounds, cyan)
+    magenta = QRadialGradient(
+        outer + side * 0.88, outer + side * 0.83, side * 0.62)
+    magenta.setColorAt(0.0, QColor(255, 111, 210, 105))
+    magenta.setColorAt(0.58, QColor(184, 94, 255, 36))
+    magenta.setColorAt(1.0, QColor(184, 94, 255, 0))
+    painter.fillRect(bounds, magenta)
+
+    # Lente central: formas sólidas y translúcidas, como recomienda el sistema.
+    lens_side = side * 0.70
+    lens = QRectF(
+        outer + (side - lens_side) / 2,
+        outer + side * 0.135,
+        lens_side, lens_side)
+    shadow = lens.translated(0, side * 0.035)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(19, 12, 91, 64))
+    painter.drawEllipse(shadow)
+    glass = QLinearGradient(lens.topLeft(), lens.bottomRight())
+    glass.setColorAt(0.0, QColor(255, 255, 255, 122))
+    glass.setColorAt(0.48, QColor(231, 238, 255, 62))
+    glass.setColorAt(1.0, QColor(178, 178, 255, 28))
+    painter.setBrush(glass)
+    painter.setPen(QPen(QColor(255, 255, 255, 108), max(side * 0.012, 1.0)))
+    painter.drawEllipse(lens)
+
+    # Reflejo especular superior, contenido dentro del material.
+    sheen = QLinearGradient(0, lens.top(), 0, lens.center().y())
+    sheen.setColorAt(0.0, QColor(255, 255, 255, 118))
+    sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+    sheen_path = QPainterPath()
+    sheen_path.addEllipse(QRectF(
+        lens.left() + lens.width() * 0.09,
+        lens.top() + lens.height() * 0.07,
+        lens.width() * 0.82,
+        lens.height() * 0.43))
+    painter.fillPath(sheen_path, sheen)
+
+    # Sombra mínima y símbolo original en primer plano.
+    symbol_side = side * 0.49
+    symbol = QRectF(
+        outer + (side - symbol_side) / 2,
+        outer + side * 0.275,
+        symbol_side, symbol_side)
+    shadow_renderer = QSvgRenderer(QByteArray(
+        svg_source("stamp", "#24136B70", stroke_width=2.15).encode("utf-8")))
+    shadow_renderer.render(
+        painter, symbol.translated(0, max(side * 0.018, 0.5)))
+    symbol_renderer = QSvgRenderer(QByteArray(
+        svg_source("stamp", "#FFFFFF", stroke_width=2.15).encode("utf-8")))
+    symbol_renderer.render(painter, symbol)
+
+    # Borde exterior fino que recoge luz sin cambiar la silueta.
+    painter.restore()
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.setPen(QPen(QColor(255, 255, 255, 82), max(side * 0.009, 0.8)))
+    edge = bounds.adjusted(side * 0.006, side * 0.006,
+                           -side * 0.006, -side * 0.006)
+    painter.drawRoundedRect(edge, radius, radius)
+    painter.end()
+    return image
 
 
 def clear_cache() -> None:

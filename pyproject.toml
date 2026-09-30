@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "firma-masiva-pdf"
-version = "1.0.0"
+version = "1.1.0"
 description = "Aplicacion de escritorio para sellar y firmar visualmente PDFs en lote"
 readme = "README.md"
 requires-python = ">=3.11"

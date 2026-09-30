@@ -15,6 +15,7 @@ usuario.
 from __future__ import annotations
 
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -52,6 +53,9 @@ def workspace(tmp_path, monkeypatch):
     """Carpeta de datos aislada y material de prueba."""
     monkeypatch.setenv(app_paths.ENV_OVERRIDE, str(tmp_path / "datos-app"))
     app_paths.reset_cache()
+    # Ningún test de interfaz debe consultar el Llavero real ni hacer red.
+    from stamper.services.settings_store import SettingsStore
+    SettingsStore().auto_updates = False
 
     sources = tmp_path / "entrada"
     output = tmp_path / "salida"
@@ -75,6 +79,9 @@ def window(qapp, workspace):
     win = MainWindow(controller)
     win.show()
     yield win
+    # Los tests generan configuraciones deliberadamente; al desmontar la
+    # ventana no deben abrir el diálogo interactivo que se prueba aparte.
+    win._confirm_close_with_unsaved_changes = lambda: True
     win.close()
 
 
@@ -125,6 +132,59 @@ def test_adding_documents_fills_the_list_and_reads_metadata(qapp, window, worksp
                             if e.is_usable()).subtitle()
 
 
+def test_folder_discovery_does_not_block_the_interface(
+        qapp, window, workspace, monkeypatch):
+    controller = window.controller
+    original = controller.engine.iter_collect_pdfs
+    started = threading.Event()
+    release = threading.Event()
+
+    def delayed(paths, *, recursive=True, **callbacks):
+        started.set()
+        release.wait(5.0)
+        yield from original(paths, recursive=recursive, **callbacks)
+
+    monkeypatch.setattr(controller.engine, "iter_collect_pdfs", delayed)
+    before = time.monotonic()
+    controller.add_paths_async([str(workspace["sources"])])
+    elapsed = time.monotonic() - before
+
+    assert elapsed < 0.2
+    assert started.wait(2.0)
+    assert controller.documents.rowCount() == 0
+
+    release.set()
+    assert wait_for(qapp, lambda: controller.documents.rowCount() == 5)
+
+
+def test_folder_discovery_adds_results_before_the_scan_finishes(
+        qapp, window, tmp_path, monkeypatch):
+    """Un árbol grande enseña los primeros PDFs mientras sigue recorriéndose."""
+    controller = window.controller
+    first_batch_ready = threading.Event()
+    release = threading.Event()
+    paths = [tmp_path / f"documento-{index:03}.pdf" for index in range(70)]
+
+    def progressive(_paths, **_callbacks):
+        for index, path in enumerate(paths):
+            yield path
+            if index == 31:
+                first_batch_ready.set()
+                release.wait(5.0)
+
+    monkeypatch.setattr(controller.engine, "iter_collect_pdfs", progressive)
+    monkeypatch.setattr(controller, "_scan_metadata", lambda _paths: None)
+    controller.add_paths_async([tmp_path])
+
+    assert first_batch_ready.wait(2.0)
+    assert wait_for(qapp, lambda: controller.documents.rowCount() == 32)
+    assert window.documents_panel._discovery_active is True
+
+    release.set()
+    assert wait_for(qapp, lambda: controller.documents.rowCount() == 70)
+    assert wait_for(qapp, lambda: not window.documents_panel._discovery_active)
+
+
 def test_selecting_a_document_shows_the_page(qapp, window, workspace):
     controller = window.controller
     controller.add_paths([str(workspace["sources"])])
@@ -136,6 +196,24 @@ def test_selecting_a_document_shows_the_page(qapp, window, workspace):
     assert "Página 1 de 2" in window.page_label.text()
     assert "A4" in window.page_info_label.text()
     assert window.page_view.source is not None
+
+
+def test_switching_documents_keeps_the_visible_page(qapp, window, workspace):
+    controller = window.controller
+    controller.add_paths([str(workspace["documents"][0]),
+                          str(workspace["documents"][1])])
+    assert wait_for(qapp, lambda: len(controller.documents.usable_paths()) == 2)
+
+    controller.select_document(controller.documents.entry(0))
+    controller.set_page_index(1)
+    pump(qapp)
+    assert window.page_view.page_index == 1
+
+    controller.select_document(controller.documents.entry(1))
+    pump(qapp)
+    assert controller.page_index == 1
+    assert window.page_view.page_index == 1
+    assert "Página 2 de 2" in window.page_label.text()
 
 
 # ---------------------------------------------------------------------------
@@ -501,6 +579,7 @@ def test_template_round_trip_through_the_controller(qapp, window, workspace):
     controller.update_text(text.id, "Revisado el {date}")
     controller.set_output_folder(str(workspace["output"]))
     pump(qapp)
+    assert controller.has_unsaved_changes
 
     geometry = controller.page_geometry()
     before = [PlacementEngine.resolve(e.placement, geometry,
@@ -508,6 +587,7 @@ def test_template_round_trip_through_the_controller(qapp, window, workspace):
               for e in controller.elements]
 
     assert controller.save_template("Albaranes")
+    assert not controller.has_unsaved_changes
     assert "Albaranes" in controller.templates.names()
 
     # Se borra todo y se vuelve a cargar.
@@ -515,10 +595,12 @@ def test_template_round_trip_through_the_controller(qapp, window, workspace):
         controller.remove_element(element.id)
     pump(qapp)
     assert controller.elements == []
+    assert controller.has_unsaved_changes
 
     assert controller.load_template("Albaranes")
     pump(qapp)
     assert len(controller.elements) == 2
+    assert not controller.has_unsaved_changes
 
     after = [PlacementEngine.resolve(e.placement, geometry,
                                      controller.natural_aspect(e))
@@ -530,6 +612,89 @@ def test_template_round_trip_through_the_controller(qapp, window, workspace):
 
     # Y los items del lienzo se han vuelto a crear.
     assert len(window.page_view.page_scene.element_items()) == 2
+
+
+def test_close_warning_offers_save_discard_and_cancel(window, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    window.controller.add_text_element()
+    seen = {}
+
+    def choose_cancel(dialog):
+        seen["save"] = dialog.button(
+            QMessageBox.StandardButton.Save).text()
+        seen["discard"] = dialog.button(
+            QMessageBox.StandardButton.Discard).text()
+        seen["cancel"] = dialog.button(
+            QMessageBox.StandardButton.Cancel).text()
+        return int(QMessageBox.StandardButton.Cancel)
+
+    monkeypatch.setattr(QMessageBox, "exec", choose_cancel)
+
+    assert not window._confirm_close_with_unsaved_changes()
+    assert seen == {"save": "Guardar", "discard": "Descartar",
+                    "cancel": "Cancelar"}
+
+
+def test_save_from_close_warning_creates_a_template(window, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog, QMessageBox
+
+    window.controller.add_text_element()
+    monkeypatch.setattr(
+        QMessageBox, "exec",
+        lambda _dialog: int(QMessageBox.StandardButton.Save))
+    monkeypatch.setattr(
+        QInputDialog, "getText",
+        lambda *_args, **_kwargs: ("Trabajo pendiente", True))
+
+    assert window._confirm_close_with_unsaved_changes()
+    assert window.controller.templates.exists("Trabajo pendiente")
+    assert not window.controller.has_unsaved_changes
+
+
+def test_save_from_close_warning_updates_the_active_template(window, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog, QMessageBox
+
+    element = window.controller.add_text_element()
+    assert window.controller.save_template("Plantilla activa")
+    window.controller.update_text(element.id, "Texto modificado")
+    monkeypatch.setattr(
+        QMessageBox, "exec",
+        lambda _dialog: int(QMessageBox.StandardButton.Save))
+    monkeypatch.setattr(
+        QInputDialog, "getText",
+        lambda *_args, **_kwargs: pytest.fail(
+            "Una plantilla activa no debe volver a pedir el nombre"))
+
+    assert window._confirm_close_with_unsaved_changes()
+    stored = window.controller.templates.get("Plantilla activa")
+    assert stored.elements[0].text == "Texto modificado"
+    assert not window.controller.has_unsaved_changes
+
+
+def test_discard_from_close_warning_allows_closing(window, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    window.controller.add_text_element()
+    monkeypatch.setattr(
+        QMessageBox, "exec",
+        lambda _dialog: int(QMessageBox.StandardButton.Discard))
+
+    assert window._confirm_close_with_unsaved_changes()
+    assert window.controller.has_unsaved_changes
+
+
+def test_cancel_unsaved_warning_rejects_the_close_event(window, monkeypatch):
+    from PySide6.QtGui import QCloseEvent
+
+    window.controller.add_text_element()
+    monkeypatch.setattr(
+        window, "_confirm_close_with_unsaved_changes", lambda: False)
+    event = QCloseEvent()
+
+    window.closeEvent(event)
+
+    assert not event.isAccepted()
 
 
 def test_theme_switch_keeps_everything_working(qapp, window, workspace):
@@ -931,3 +1096,34 @@ def test_per_document_mode_remembers_each_pdf_position(qapp, window, workspace):
     first_x = layouts[workspace["documents"][0]][0].placement.margin_x
     second_x = layouts[workspace["documents"][1]][0].placement.margin_x
     assert first_x != pytest.approx(second_x)
+
+
+def test_toolbar_button_toggles_batch_placement_mode(qapp, window):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    controller = window.controller
+    assert controller.placement_mode is BatchPlacementMode.SAME_POSITION
+    assert window.placement_mode_button.text() == "Misma posición"
+
+    QTest.mouseClick(window.placement_mode_button, Qt.MouseButton.LeftButton)
+    pump(qapp, rounds=3)
+    assert controller.placement_mode is BatchPlacementMode.PER_DOCUMENT
+    assert window.placement_mode_button.text() == "Por documento"
+
+    QTest.mouseClick(window.placement_mode_button, Qt.MouseButton.LeftButton)
+    pump(qapp, rounds=3)
+    assert controller.placement_mode is BatchPlacementMode.SAME_POSITION
+    assert window.placement_mode_button.text() == "Misma posición"
+
+
+def test_macos_icon_uses_the_system_visual_margin(qapp):
+    from build.make_icon import render
+    from stamper.ui.icons import MACOS_APP_ICON_INSET_RATIO
+
+    image = render(256, canvas_inset_ratio=MACOS_APP_ICON_INSET_RATIO)
+    bounds = image.getchannel("A").getbbox()
+    assert bounds is not None
+    coverage = (bounds[2] - bounds[0]) / image.width
+    assert MACOS_APP_ICON_INSET_RATIO == pytest.approx(0.09)
+    assert coverage == pytest.approx(0.82, abs=0.01)

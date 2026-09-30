@@ -25,7 +25,7 @@ from .. import APP_NAME
 from ..core.batch import BatchProgress, BatchReport
 from ..core.geometry import Rect
 from ..core.images import SUPPORTED_SUFFIXES
-from ..core.models import ImageElement, TextElement
+from ..core.models import BatchPlacementMode, ImageElement, TextElement
 from ..core.pages import (MAX_PAGE_NUMBER, MissingPagePolicy, PageScope,
                           PageSelection)
 from ..core.placement import PlacementEngine
@@ -44,7 +44,6 @@ from .panels.elements_panel import ElementsPanel
 from .panels.inspector_panel import InspectorPanel
 from .panels.output_panel import OutputPanel
 from .panels.pages_panel import PagesPanel
-from .panels.placement_mode_panel import PlacementModePanel
 from .panels.progress_panel import ProgressPanel
 from .panels.stamps_panel import StampsPanel
 from .theme import Space
@@ -68,6 +67,8 @@ class MainWindow(QMainWindow):
         self._log_dialog: LogDialog | None = None
         self._history_dialog: HistoryDialog | None = None
         self._template_dialog: TemplateManagerDialog | None = None
+        self._pending_update = None
+        self._update_install_started = False
 
         self.setWindowTitle(APP_NAME)
         self.setMinimumSize(1080, 700)
@@ -79,6 +80,7 @@ class MainWindow(QMainWindow):
         self._connect_panels()
         self._restore_state()
         self._refresh_all()
+        QTimer.singleShot(1500, self.controller.check_for_updates)
 
     # ==================================================================
     # Construcción de la interfaz
@@ -215,8 +217,12 @@ class MainWindow(QMainWindow):
             "compare", "Vista previa final: dibuja la página tal y como quedará "
             "una vez estampada", toolbar, checkable=True)
         self.final_preview_button.toggled.connect(self._on_final_preview_toggled)
+        self.placement_mode_button = LabeledButton(
+            "layers", "Misma posición", toolbar)
+        self.placement_mode_button.clicked.connect(self._toggle_placement_mode)
         bar.addWidget(self.original_button)
         bar.addWidget(self.final_preview_button)
+        bar.addWidget(self.placement_mode_button)
         layout.addWidget(toolbar)
 
         # --- visor o estado vacío -------------------------------------
@@ -281,7 +287,6 @@ class MainWindow(QMainWindow):
         holder_layout.setContentsMargins(Space.MD, Space.MD, Space.MD, Space.MD)
         holder_layout.setSpacing(Space.SM)
 
-        self.placement_mode_panel = PlacementModePanel(holder)
         self.elements_panel = ElementsPanel(holder)
         self.inspector_panel = InspectorPanel(holder)
         # La página se elige desde el menú contextual del elemento. Este
@@ -290,8 +295,7 @@ class MainWindow(QMainWindow):
         self.pages_panel.hide()
         self.stamps_panel = StampsPanel(holder)
         self.output_panel = OutputPanel(holder)
-        for panel in (self.placement_mode_panel, self.elements_panel,
-                      self.stamps_panel,
+        for panel in (self.elements_panel, self.stamps_panel,
                       self.inspector_panel, self.output_panel):
             holder_layout.addWidget(panel)
         holder_layout.addStretch(1)
@@ -395,12 +399,15 @@ class MainWindow(QMainWindow):
         c.templates_changed.connect(self._refresh_templates)
         c.stamps_changed.connect(self._refresh_stamps)
         c.output_changed.connect(self.output_panel.set_config)
-        c.placement_mode_changed.connect(self.placement_mode_panel.set_mode)
+        c.placement_mode_changed.connect(self._set_placement_mode_button)
         c.readiness_changed.connect(self._on_readiness)
         c.batch_started.connect(self._on_batch_started)
         c.batch_progress.connect(self._on_batch_progress)
         c.batch_finished.connect(self._on_batch_finished)
         c.batch_failed.connect(self._on_batch_failed)
+        c.discovery_progress.connect(
+            self.documents_panel.set_discovery_progress)
+        c.update_ready.connect(self._on_update_ready)
 
         c.undo_stack.canUndoChanged.connect(self.undo_button.setEnabled)
         c.undo_stack.canRedoChanged.connect(self.redo_button.setEnabled)
@@ -439,9 +446,6 @@ class MainWindow(QMainWindow):
         e.delete_requested.connect(self.controller.remove_element)
         e.reorder_requested.connect(self.controller.reorder)
         e.rename_requested.connect(self.controller.rename_element)
-
-        self.placement_mode_panel.mode_changed.connect(
-            self.controller.set_placement_mode)
 
         i = self.inspector_panel
         i.placement_preview.connect(self.controller.preview_placement)
@@ -488,7 +492,7 @@ class MainWindow(QMainWindow):
             self.splitter.setSizes(sizes)
         self.documents_panel.set_include_subfolders(settings.include_subfolders)
         self.output_panel.set_config(self.controller.output)
-        self.placement_mode_panel.set_mode(self.controller.placement_mode)
+        self._set_placement_mode_button(self.controller.placement_mode)
         self.pages_panel.set_policy(self.controller.missing_page_policy)
         self.inspector_panel.set_unit(settings.unit)
         self._apply_guide_settings()
@@ -821,9 +825,13 @@ class MainWindow(QMainWindow):
             return
 
         geometry = self.controller.page_geometry()
-        self.page_view.set_document(entry.path, entry.page_count, geometry)
+        self.page_view.set_document(
+            entry.path, entry.page_count, geometry,
+            page_index=self.controller.page_index)
         for item in self.page_view.page_scene.element_items():
             item.set_page_geometry(geometry)
+            item.setVisible(self._item_should_be_visible(
+                self.controller.element(item.element_id)))
         self.inspector_panel.set_page_geometry(geometry)
         self.output_panel.set_sample_source(entry.path)
         self.pages_panel.set_page_count(entry.page_count)
@@ -852,6 +860,25 @@ class MainWindow(QMainWindow):
 
     def _previous_page(self) -> None:
         self.controller.set_page_index(self.controller.page_index - 1)
+
+    def _toggle_placement_mode(self) -> None:
+        mode = (BatchPlacementMode.PER_DOCUMENT
+                if self.controller.placement_mode is BatchPlacementMode.SAME_POSITION
+                else BatchPlacementMode.SAME_POSITION)
+        self.controller.set_placement_mode(mode)
+
+    def _set_placement_mode_button(self, mode: BatchPlacementMode) -> None:
+        mode = BatchPlacementMode(mode)
+        if mode is BatchPlacementMode.SAME_POSITION:
+            self.placement_mode_button.setText("Misma posición")
+            self.placement_mode_button.setToolTip(
+                "Colocación en el lote: una misma posición para todos los PDFs.\n"
+                "Haz clic para ajustar cada documento por separado.")
+        else:
+            self.placement_mode_button.setText("Por documento")
+            self.placement_mode_button.setToolTip(
+                "Colocación en el lote: cada PDF conserva su posición y página.\n"
+                "Haz clic para volver a una misma posición para todos.")
 
     def _update_page_labels(self) -> None:
         entry = self.controller.entry
@@ -967,7 +994,7 @@ class MainWindow(QMainWindow):
                  or str(Path.home()))
         folder = QFileDialog.getExistingDirectory(self, "Añadir una carpeta", start)
         if folder:
-            self.controller.add_paths([folder])
+            self.controller.add_paths_async([folder])
 
     @staticmethod
     def _split_dropped(paths: list) -> tuple[list, list]:
@@ -985,7 +1012,10 @@ class MainWindow(QMainWindow):
         """Reparte lo que se ha soltado: PDFs a la lista, imágenes a los sellos."""
         pdfs, images = self._split_dropped(paths)
         if pdfs:
-            self.controller.add_paths(pdfs)
+            if any(Path(path).is_dir() for path in pdfs):
+                self.controller.add_paths_async(pdfs)
+            else:
+                self.controller.add_paths(pdfs)
         if images:
             created = self.controller.add_stamp_files(images)
             if created and not self.controller.elements:
@@ -1017,7 +1047,10 @@ class MainWindow(QMainWindow):
         """
         pdfs, images = self._split_dropped(paths)
         if pdfs:
-            self.controller.add_paths(pdfs)
+            if any(Path(path).is_dir() for path in pdfs):
+                self.controller.add_paths_async(pdfs)
+            else:
+                self.controller.add_paths(pdfs)
         if not images:
             return
 
@@ -1124,11 +1157,15 @@ class MainWindow(QMainWindow):
         self._template_dialog = None
 
     def _open_settings(self) -> None:
-        dialog = SettingsDialog(self.controller.settings, self.controller.log, self)
+        dialog = SettingsDialog(
+            self.controller.settings, self.controller.log, self,
+            credentials=self.controller.updater.credentials)
         dialog.theme_changed.connect(self._apply_theme)
         dialog.unit_changed.connect(self._apply_unit)
         dialog.show_log_requested.connect(self._open_log)
         dialog.show_history_requested.connect(self._open_history)
+        dialog.check_updates_requested.connect(
+            lambda: self.controller.check_for_updates(manual=True))
         dialog.exec()
         self._apply_guide_settings()
         self.controller.engine.max_stamp_dpi = self.controller.settings.max_stamp_dpi
@@ -1241,9 +1278,43 @@ class MainWindow(QMainWindow):
         self.progress_panel.hide()
         QMessageBox.warning(self, "No se ha podido procesar", message)
 
+    def _on_update_ready(self, prepared) -> None:
+        """Instala al momento si no hay trabajo abierto; si lo hay, al cerrar."""
+        self._pending_update = prepared
+        if (not self.controller.documents.rowCount()
+                and not self.controller.batch_running
+                and not self.controller.has_unsaved_changes):
+            self._show_toast(
+                f"Actualización {prepared.info.version} verificada. Reiniciando…",
+                "success", 5000)
+            QTimer.singleShot(900, self._install_pending_update)
+        else:
+            self._show_toast(
+                f"Actualización {prepared.info.version} lista; se instalará al cerrar.",
+                "success", 6000)
+
+    def _install_pending_update(self, *, closing: bool = False) -> bool:
+        if self._pending_update is None or self._update_install_started:
+            return False
+        # Entre la descarga y el temporizador de reinicio el usuario todavía
+        # puede empezar a editar. En ese caso se aplaza hasta que cierre y haya
+        # elegido Guardar o Descartar en el aviso correspondiente.
+        if self.controller.has_unsaved_changes and not closing:
+            self._show_toast(
+                f"Actualización {self._pending_update.info.version} lista; "
+                "se instalará al cerrar.", "success", 6000)
+            return False
+        if not self.controller.install_update(self._pending_update):
+            return False
+        self._update_install_started = True
+        app = QApplication.instance()
+        if app is not None:
+            QTimer.singleShot(250, app.quit)
+        return True
+
     def _set_editing_enabled(self, enabled: bool) -> None:
         for widget in (self.documents_panel, self.elements_panel,
-                       self.placement_mode_panel,
+                       self.placement_mode_button,
                        self.inspector_panel, self.pages_panel, self.stamps_panel,
                        self.output_panel, self.process_button,
                        self.template_combo, self.template_button):
@@ -1270,6 +1341,53 @@ class MainWindow(QMainWindow):
         if self.progress_panel.isVisible():
             self.progress_panel.center_in(self)
 
+    def _save_before_close(self) -> bool:
+        """Guarda la configuración actual y devuelve si se puede cerrar."""
+        name = (self.controller.template_name.strip()
+                if self.controller.can_update_active_template else "")
+        if not name:
+            suggested = self.controller.templates.unique_name("Mi plantilla")
+            name, accepted = QInputDialog.getText(
+                self, "Guardar antes de salir", "Nombre de la plantilla:",
+                text=suggested)
+            if not accepted:
+                return False
+            name = name.strip()
+            if not name:
+                QMessageBox.warning(
+                    self, "Falta el nombre",
+                    "Escribe un nombre para guardar la plantilla.")
+                return False
+        # Una plantilla ya guardada puede quedar vacía si el usuario ha
+        # eliminado todos sus elementos; ese cambio también debe conservarse.
+        return self.controller.save_template(name, allow_empty=True)
+
+    def _confirm_close_with_unsaved_changes(self) -> bool:
+        """Pregunta Guardar/Descartar/Cancelar cuando hay trabajo pendiente."""
+        if not self.controller.has_unsaved_changes:
+            return True
+
+        dialog = QMessageBox(self)
+        dialog.setIcon(QMessageBox.Icon.Warning)
+        dialog.setWindowTitle("Cambios sin guardar")
+        dialog.setText("La configuración actual tiene cambios sin guardar.")
+        dialog.setInformativeText(
+            "Puedes guardarla como plantilla antes de salir.")
+        dialog.setStandardButtons(
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel)
+        dialog.setDefaultButton(QMessageBox.StandardButton.Save)
+        dialog.setEscapeButton(QMessageBox.StandardButton.Cancel)
+        dialog.button(QMessageBox.StandardButton.Save).setText("Guardar")
+        dialog.button(QMessageBox.StandardButton.Discard).setText("Descartar")
+        dialog.button(QMessageBox.StandardButton.Cancel).setText("Cancelar")
+
+        answer = QMessageBox.StandardButton(dialog.exec())
+        if answer is QMessageBox.StandardButton.Save:
+            return self._save_before_close()
+        return answer is QMessageBox.StandardButton.Discard
+
     def closeEvent(self, event: QCloseEvent) -> None:          # noqa: N802
         if self.controller.batch_running:
             answer = QMessageBox.question(
@@ -1283,6 +1401,11 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Close:
                 event.ignore()
                 return
+        if not self._confirm_close_with_unsaved_changes():
+            event.ignore()
+            return
+        if self._pending_update is not None and not self._update_install_started:
+            self._install_pending_update(closing=True)
         self._save_state()
         # Se cortan las conexiones antes de destruir los widgets: el
         # controlador vive más que la ventana y, si sigue emitiendo, Qt avisa de
@@ -1302,7 +1425,9 @@ class MainWindow(QMainWindow):
                        self.controller.templates_changed,
                        self.controller.stamps_changed,
                        self.controller.output_changed,
-                       self.controller.placement_mode_changed):
+                       self.controller.placement_mode_changed,
+                       self.controller.discovery_progress,
+                       self.controller.update_ready):
             try:
                 signal.disconnect()
             except (RuntimeError, TypeError):

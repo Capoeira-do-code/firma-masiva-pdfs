@@ -25,7 +25,7 @@ ONE_FILE = os.environ.get("STAMPER_ONEFILE", "") == "1"
 
 APP_NAME = "Firma Masiva PDF"
 EXE_NAME = "FirmaMasivaPDF"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 # --- módulos de Qt y de la biblioteca estándar que no se usan --------------
 EXCLUDES = [
@@ -199,7 +199,7 @@ if sys.platform == "darwin":
             "NSRequiresAquaSystemAppearance": False,   # respeta el modo oscuro
             "LSMinimumSystemVersion": "11.0",
             "LSApplicationCategoryType": "public.app-category.productivity",
-            "NSHumanReadableCopyright": "Uso local. No envía datos a Internet.",
+            "NSHumanReadableCopyright": "Los PDFs se procesan siempre en local.",
             "CFBundleDocumentTypes": [{
                 "CFBundleTypeName": "Documento PDF",
                 "CFBundleTypeRole": "Editor",

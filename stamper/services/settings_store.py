@@ -56,6 +56,7 @@ DEFAULTS: dict[str, Any] = {
     "snap_to_guides": True,
     "keep_aspect_by_default": True,
     "open_folder_when_done": False,
+    "auto_updates": True,
     "preview_quality": 1.0,         # multiplicador de nitidez del visor
     "confirmed_overwrite_warning": False,
 }
@@ -210,6 +211,14 @@ class SettingsStore:
     @snap_to_guides.setter
     def snap_to_guides(self, value: bool) -> None:
         self.set("snap_to_guides", bool(value))
+
+    @property
+    def auto_updates(self) -> bool:
+        return bool(self.get("auto_updates", True))
+
+    @auto_updates.setter
+    def auto_updates(self, value: bool) -> None:
+        self.set("auto_updates", bool(value))
 
     # --- carpetas recordadas -------------------------------------------
     def remember_folder(self, key: str, folder: str | Path | None) -> None:

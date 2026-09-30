@@ -17,7 +17,7 @@ BUILD_DIR="$ROOT/build"
 WORK_DIR="$BUILD_DIR/work"
 OUT_DIR="$BUILD_DIR/out"
 APP_NAME="Firma Masiva PDF"
-VERSION="1.0.0"
+VERSION="1.1.0"
 
 UNIVERSAL=0
 MAKE_DMG=0
@@ -106,7 +106,11 @@ echo "   Carpeta libre."
 
 step "Compilando con PyInstaller"
 
-TARGET_ARCH_ARG=()
+PYINSTALLER_ARGS=(
+    --noconfirm --clean
+    --distpath "$OUT_DIR"
+    --workpath "$WORK_DIR"
+)
 if [[ "$UNIVERSAL" -eq 1 ]]; then
     # universal2 solo funciona si TODAS las dependencias traen ruedas
     # universales. PyMuPDF suele publicar ruedas por arquitectura, así que lo
@@ -114,7 +118,7 @@ if [[ "$UNIVERSAL" -eq 1 ]]; then
     if "$PYTHON" -c "
 import sys, sysconfig
 sys.exit(0 if 'universal2' in (sysconfig.get_platform() or '') else 1)" 2>/dev/null; then
-        TARGET_ARCH_ARG=(--target-arch universal2)
+        PYINSTALLER_ARGS+=(--target-arch universal2)
         echo "   compilando universal2"
     else
         echo "   Aviso: este Python no es universal2; se compila solo para $(uname -m)." >&2
@@ -123,10 +127,7 @@ fi
 
 export STAMPER_ONEFILE=0
 (cd "$ROOT" && "$PYTHON" -m PyInstaller \
-    --noconfirm --clean \
-    --distpath "$OUT_DIR" \
-    --workpath "$WORK_DIR" \
-    "${TARGET_ARCH_ARG[@]}" \
+    "${PYINSTALLER_ARGS[@]}" \
     "$BUILD_DIR/stamper.spec")
 unset STAMPER_ONEFILE
 
@@ -138,6 +139,9 @@ fi
 
 # --- firma local ----------------------------------------------------------
 step "Firmando la aplicación"
+# Finder y algunas herramientas añaden atributos extendidos al copiar recursos.
+# codesign --strict los considera contenido no permitido dentro del bundle.
+/usr/bin/xattr -cr "$APP_PATH"
 # Sin certificado de desarrollador se firma "ad hoc": basta para que macOS la
 # ejecute en el mismo equipo. Para repartirla a otros hace falta un certificado
 # Developer ID y notarizarla con notarytool.
@@ -150,10 +154,24 @@ if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
     echo "     xcrun notarytool submit --wait <zip> --keychain-profile <perfil>"
     echo "     xcrun stapler staple \"$APP_PATH\""
 else
-    codesign --force --deep --sign - "$APP_PATH" 2>/dev/null || true
+    codesign --force --deep --sign - "$APP_PATH"
     echo "   firma ad hoc (solo para este equipo)."
     echo "   Define CODESIGN_IDENTITY para firmar con tu Developer ID."
 fi
+
+# El repositorio está dentro de Documents, que macOS puede gestionar mediante
+# File Provider. Ese sistema vuelve a añadir FinderInfo a los bundles aunque
+# xattr lo haya borrado. Se crea una copia limpia fuera de esa ubicación para
+# verificarla y producir el ZIP; la firma está dentro del bundle y se conserva.
+PACKAGE_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/firma-masiva-pdf.XXXXXX")"
+clean_package_stage() {
+    if [[ -n "${PACKAGE_STAGE:-}" && -d "$PACKAGE_STAGE" ]]; then
+        rm -rf "$PACKAGE_STAGE"
+    fi
+}
+trap clean_package_stage EXIT
+CLEAN_APP="$PACKAGE_STAGE/$APP_NAME.app"
+/usr/bin/ditto --norsrc --noextattr "$APP_PATH" "$CLEAN_APP"
 
 step "Comprobando el resultado"
 SIZE=$(du -sh "$APP_PATH" | cut -f1)
@@ -161,6 +179,24 @@ echo "   $APP_PATH ($SIZE)"
 if [[ -x "$APP_PATH/Contents/MacOS/FirmaMasivaPDF" ]]; then
     file "$APP_PATH/Contents/MacOS/FirmaMasivaPDF" | sed 's/^/   /'
 fi
+/usr/bin/codesign --verify --deep --strict "$CLEAN_APP"
+echo "   firma y contenido del bundle verificados"
+
+# --- paquete para el actualizador -----------------------------------------
+step "Empaquetando la actualización"
+EXECUTABLE="$APP_PATH/Contents/MacOS/FirmaMasivaPDF"
+ARCHS=$(lipo -archs "$EXECUTABLE")
+if [[ "$ARCHS" == *"arm64"* && "$ARCHS" == *"x86_64"* ]]; then
+    ARCH_LABEL="universal2"
+else
+    ARCH_LABEL="$(uname -m)"
+fi
+UPDATE_ZIP="$OUT_DIR/FirmaMasivaPDF-$VERSION-macos-$ARCH_LABEL.zip"
+ditto -c -k --norsrc --noextattr --keepParent "$CLEAN_APP" "$UPDATE_ZIP"
+UPDATE_SHA="$UPDATE_ZIP.sha256"
+shasum -a 256 "$UPDATE_ZIP" | sed "s#  .*#  $(basename "$UPDATE_ZIP")#" > "$UPDATE_SHA"
+echo "   $UPDATE_ZIP ($(du -sh "$UPDATE_ZIP" | cut -f1))"
+echo "   $UPDATE_SHA"
 
 # --- dmg ------------------------------------------------------------------
 if [[ "$MAKE_DMG" -eq 1 ]]; then
@@ -168,7 +204,7 @@ if [[ "$MAKE_DMG" -eq 1 ]]; then
     DMG_PATH="$OUT_DIR/FirmaMasivaPDF-$VERSION-$(uname -m).dmg"
     STAGING="$WORK_DIR/dmg"
     rm -rf "$STAGING"; mkdir -p "$STAGING"
-    cp -R "$APP_PATH" "$STAGING/"
+    cp -R "$CLEAN_APP" "$STAGING/"
     ln -s /Applications "$STAGING/Aplicaciones"
     hdiutil create -volname "$APP_NAME" -srcfolder "$STAGING" \
         -ov -format UDZO "$DMG_PATH" >/dev/null

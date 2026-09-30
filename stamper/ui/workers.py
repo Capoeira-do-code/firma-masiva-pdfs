@@ -11,6 +11,9 @@ el del token más alto: así nunca se pinta una imagen vieja encima de la nueva.
 
 from __future__ import annotations
 
+import threading
+import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Sequence
@@ -24,6 +27,7 @@ from ..core.models import Element, OutputConfig
 from ..core.pages import MissingPagePolicy
 from ..core.pdf_engine import DocumentInfo, PDFEngine, RenderedPage
 from ..core.variables import VariableContext
+from ..services.updater import GitHubUpdater, UpdateError, UpdateInfo
 
 
 # ---------------------------------------------------------------------------
@@ -180,6 +184,144 @@ class MetadataTask(QRunnable):
                 results.append(MetadataResult(source, None,
                                               f"{type(exc).__name__}: {exc}"))
         self.signals.batch_ready.emit(results)
+
+
+# ---------------------------------------------------------------------------
+# Descubrimiento de PDFs en carpetas
+# ---------------------------------------------------------------------------
+class _PdfDiscoverySignals(QObject):
+    batch = Signal(str, list)                 # trabajo, list[Path]
+    progress = Signal(str, int, int)          # trabajo, PDFs, carpetas
+    finished = Signal(str, int, int, int, bool)  # + errores, cancelado
+    failed = Signal(str, str)                 # trabajo, mensaje
+
+
+class PdfDiscoveryTask(QRunnable):
+    """Busca PDFs y los entrega por lotes mientras continúa el recorrido."""
+
+    BATCH_SIZE = 32
+    PROGRESS_INTERVAL = 0.20
+
+    def __init__(self, engine: PDFEngine, paths: Sequence[str | Path], *,
+                 recursive: bool = True) -> None:
+        super().__init__()
+        self.setAutoDelete(True)
+        self.signals = _PdfDiscoverySignals()
+        self.job_id = uuid.uuid4().hex
+        self._engine = engine
+        self._paths = [Path(path) for path in paths]
+        self._recursive = bool(recursive)
+        self._cancelled = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancelled.set()
+
+    def run(self) -> None:
+        found_count = 0
+        folder_count = 0
+        error_count = 0
+        batch: list[Path] = []
+        last_progress = 0.0
+
+        def emit_progress(*, force: bool = False) -> None:
+            nonlocal last_progress
+            now = time.monotonic()
+            if force or now - last_progress >= self.PROGRESS_INTERVAL:
+                self.signals.progress.emit(
+                    self.job_id, found_count, folder_count)
+                last_progress = now
+
+        def on_directory(_path: Path) -> None:
+            nonlocal folder_count
+            folder_count += 1
+            emit_progress()
+
+        def on_error(_path: Path, _error: OSError) -> None:
+            nonlocal error_count
+            error_count += 1
+
+        try:
+            for path in self._engine.iter_collect_pdfs(
+                    self._paths, recursive=self._recursive,
+                    on_directory=on_directory, on_error=on_error,
+                    should_stop=self._cancelled.is_set):
+                if self._cancelled.is_set():
+                    break
+                batch.append(path)
+                found_count += 1
+                if len(batch) >= self.BATCH_SIZE:
+                    self.signals.batch.emit(self.job_id, batch)
+                    batch = []
+                    emit_progress(force=True)
+        except Exception as exc:
+            self.signals.failed.emit(self.job_id,
+                f"No se ha podido revisar la carpeta: {exc}")
+            return
+        if batch and not self._cancelled.is_set():
+            self.signals.batch.emit(self.job_id, batch)
+        emit_progress(force=True)
+        self.signals.finished.emit(
+            self.job_id, found_count, folder_count, error_count,
+            self._cancelled.is_set())
+
+
+# ---------------------------------------------------------------------------
+# Actualizaciones
+# ---------------------------------------------------------------------------
+class _UpdateSignals(QObject):
+    finished = Signal(object)
+    failed = Signal(str)
+
+
+class UpdateCheckTask(QRunnable):
+    """Consulta GitHub sin retrasar el arranque de la ventana."""
+
+    def __init__(self, updater: GitHubUpdater, token: str) -> None:
+        super().__init__()
+        self.setAutoDelete(True)
+        self.signals = _UpdateSignals()
+        self._updater = updater
+        self._token = token
+
+    def run(self) -> None:
+        try:
+            result = self._updater.check(self._token)
+        except UpdateError as exc:
+            self.signals.failed.emit(str(exc))
+        except Exception as exc:
+            self.signals.failed.emit(
+                f"No se ha podido comprobar la actualización: {exc}")
+        else:
+            self.signals.finished.emit(result)
+        finally:
+            self._token = ""
+
+
+class UpdateDownloadTask(QRunnable):
+    """Descarga, verifica y extrae una release en segundo plano."""
+
+    def __init__(self, updater: GitHubUpdater, info: UpdateInfo,
+                 token: str) -> None:
+        super().__init__()
+        self.setAutoDelete(True)
+        self.signals = _UpdateSignals()
+        self._updater = updater
+        self._info = info
+        self._token = token
+
+    def run(self) -> None:
+        try:
+            result = self._updater.download_and_prepare(
+                self._info, self._token)
+        except UpdateError as exc:
+            self.signals.failed.emit(str(exc))
+        except Exception as exc:
+            self.signals.failed.emit(
+                f"No se ha podido preparar la actualización: {exc}")
+        else:
+            self.signals.finished.emit(result)
+        finally:
+            self._token = ""
 
 
 # ---------------------------------------------------------------------------
