@@ -11,19 +11,18 @@ from __future__ import annotations
 from functools import lru_cache
 
 from PySide6.QtCore import QByteArray, QRectF, Qt
-from PySide6.QtGui import (QColor, QIcon, QImage, QLinearGradient, QPainter,
-                           QPainterPath, QPen, QPixmap, QRadialGradient)
+from PySide6.QtGui import QIcon, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
-# El Dock reserva la misma celda para todos los iconos, pero una silueta cuadrada
-# y luminosa se percibe mayor que las formas oscuras o irregulares. Un 9 % de
-# margen por lado deja una huella visible del 82 %, igual a la de los iconos
-# nativos que aparecen a su lado (y corrige el exceso observado a 1/16).
-MACOS_APP_ICON_INSET_RATIO = 0.09
+# Huella medida en las opciones nativas del Dock (824 px de 1024).
+MACOS_APP_ICON_INSET_RATIO = (1024 - 824) / (2 * 1024)
 
 # Trazados con caja 0 0 24 24, estilo lineal de 2 px: legibles a 16 px y
 # coherentes entre si.
 PATHS: dict[str, str] = {
+    "book": ('<path d="M12 6Q7 2 2 5v15q5-3 10 1 5-4 10-1V5q-5-3-10 1v15"/>'),
+    "globe": ('<circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/>'
+              '<path d="M2.5 12h19"/>'),
     "plus": '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
     "minus": '<line x1="5" y1="12" x2="19" y2="12"/>',
     "close": '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
@@ -197,11 +196,14 @@ def icon(name: str, colour: str, size: int = 18,
     base = pixmap(name, colour, size, device_ratio, stroke_width)
     result.addPixmap(base, QIcon.Mode.Normal, QIcon.State.Off)
     # Versión atenuada para los botones deshabilitados.
-    faded = QColor(colour)
-    faded.setAlphaF(0.45)
-    result.addPixmap(pixmap(name, faded.name(QColor.NameFormat.HexArgb),
-                            size, device_ratio, stroke_width),
-                     QIcon.Mode.Disabled, QIcon.State.Off)
+    faded = QPixmap(base.size())
+    faded.setDevicePixelRatio(base.devicePixelRatio())
+    faded.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(faded)
+    painter.setOpacity(0.4)
+    painter.drawPixmap(0, 0, base)
+    painter.end()
+    result.addPixmap(faded, QIcon.Mode.Disabled, QIcon.State.Off)
     return result
 
 
@@ -211,108 +213,74 @@ def app_icon(accent: str, background: str = "#FFFFFF") -> QIcon:
 
     del accent, background       # el icono de marca no cambia con el tema
     result = QIcon()
-    for size in (16, 24, 32, 48, 64, 128, 256):
+    for size in (16, 24, 32, 48, 64, 128, 256, 512, 1024):
         inset = MACOS_APP_ICON_INSET_RATIO if sys.platform == "darwin" else 0.0
         image = app_icon_image(size, outer_inset_ratio=inset)
         result.addPixmap(QPixmap.fromImage(image))
     return result
 
 
-def app_icon_image(size: int, *, outer_inset_ratio: float = 0.0) -> QImage:
-    """Renderiza el icono de marca con capas translúcidas tipo Liquid Glass.
+# El plumín y la rúbrica comparten el mismo dibujo en la ventana, el Dock
+# y los paquetes de cada plataforma. Las coordenadas usan una caja de 100 × 100.
+_APP_SVG = b"""<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="tile" x1="24%" y1="0%" x2="61%" y2="100%">
+      <stop stop-color="#7888FF"/>
+      <stop offset=".54" stop-color="#4840EC"/>
+      <stop offset="1" stop-color="#3017AB"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="10%" y2="100%">
+      <stop stop-color="#FFFFFF" stop-opacity=".5"/>
+      <stop offset=".5" stop-color="#CED5FF" stop-opacity=".1"/>
+      <stop offset="1" stop-color="#110353" stop-opacity=".4"/>
+    </linearGradient>
+    <linearGradient id="metal" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop stop-color="#E6EEFF"/>
+      <stop offset=".32" stop-color="#FFFFFF"/>
+      <stop offset=".63" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#B6D7FF"/>
+    </linearGradient>
+    <linearGradient id="aqua" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop stop-color="#C9FFF9"/>
+      <stop offset=".48" stop-color="#79F5F0"/>
+      <stop offset="1" stop-color="#32CDE7"/>
+    </linearGradient>
+    <path id="shape" d="M32 0H68C91 0 100 9 100 32V68C100 91 91 100 68 100H32C9 100 0 91 0 68V32C0 9 9 0 32 0Z"/>
+    <path id="sign" d="M12 59C22 43 34 23 42 28C50 33 29 66 28 71C35 66 46 55 52 59
+        C55 61 54 65 53 68C61 64 74 59 88 64Q89 64.5 88 65C73 65 66 69 55 74
+        C48 78 46 74 47 69L48 66C41 69 28 85 22 80C15 75 34 48 36 37
+        C28 44 20 55 13 60Q11 61 12 59Z"/>
+    <path id="nib" d="M-1.35 -1L-14 -20Q-15 -21.5 -14 -24L-11 -33H11
+        L14 -24Q15 -21.5 14 -20L1.35 -1V-13A4.3 4.3 0 1 0 -1.35 -13Z"/>
+    <path id="grip" d="M-11 -37V-42Q-11 -47 -6 -47H6Q11 -47 11 -42V-37Z"/>
+  </defs>
+  <use xlink:href="#shape" fill="url(#tile)"/>
+  <use xlink:href="#shape" transform="translate(.6 .6) scale(.988)" stroke="url(#rim)" stroke-width="1" fill="none"/>
+  <g fill="#150471" opacity=".22" transform="translate(0 1.6)">
+    <use xlink:href="#sign"/>
+    <g transform="translate(47 54) rotate(45)">
+      <use xlink:href="#nib"/>
+      <use xlink:href="#grip"/>
+    </g>
+  </g>
+  <use xlink:href="#sign" fill="white"/>
+  <g transform="translate(47 54) rotate(45)">
+    <use xlink:href="#nib" fill="url(#metal)"/>
+    <use xlink:href="#grip" fill="url(#aqua)"/>
+  </g>
+</svg>
+"""
 
-    El símbolo central es exactamente el trazado ``stamp`` de este módulo. Las
-    demás capas solo aportan fondo, refracción y luz; no introducen otro icono.
-    """
+
+def app_icon_image(size: int, *, outer_inset_ratio: float = 0.0) -> QImage:
+    """Dibuja la marca a la resolución final, respetando el margen del sistema."""
     size = max(int(size), 1)
     image = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
     image.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(image)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-
     outer = size * max(float(outer_inset_ratio), 0.0)
     side = max(size - 2 * outer, 1.0)
-    bounds = QRectF(outer, outer, side, side)
-    radius = side * 0.225
-    mask = QPainterPath()
-    mask.addRoundedRect(bounds, radius, radius)
-
-    # Fondo de marca: un gradiente saturado que sigue siendo legible a 16 px.
-    background = QLinearGradient(bounds.topLeft(), bounds.bottomRight())
-    background.setColorAt(0.0, QColor("#9EA7FF"))
-    background.setColorAt(0.38, QColor("#665FF1"))
-    background.setColorAt(0.72, QColor("#4938D1"))
-    background.setColorAt(1.0, QColor("#281993"))
-    painter.fillPath(mask, background)
-    painter.save()
-    painter.setClipPath(mask)
-
-    # Luz ambiental en dos capas semitransparentes.
-    cyan = QRadialGradient(
-        outer + side * 0.18, outer + side * 0.12, side * 0.74)
-    cyan.setColorAt(0.0, QColor(132, 244, 255, 150))
-    cyan.setColorAt(0.55, QColor(101, 210, 255, 55))
-    cyan.setColorAt(1.0, QColor(101, 210, 255, 0))
-    painter.fillRect(bounds, cyan)
-    magenta = QRadialGradient(
-        outer + side * 0.88, outer + side * 0.83, side * 0.62)
-    magenta.setColorAt(0.0, QColor(255, 111, 210, 105))
-    magenta.setColorAt(0.58, QColor(184, 94, 255, 36))
-    magenta.setColorAt(1.0, QColor(184, 94, 255, 0))
-    painter.fillRect(bounds, magenta)
-
-    # Lente central: formas sólidas y translúcidas, como recomienda el sistema.
-    lens_side = side * 0.70
-    lens = QRectF(
-        outer + (side - lens_side) / 2,
-        outer + side * 0.135,
-        lens_side, lens_side)
-    shadow = lens.translated(0, side * 0.035)
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor(19, 12, 91, 64))
-    painter.drawEllipse(shadow)
-    glass = QLinearGradient(lens.topLeft(), lens.bottomRight())
-    glass.setColorAt(0.0, QColor(255, 255, 255, 122))
-    glass.setColorAt(0.48, QColor(231, 238, 255, 62))
-    glass.setColorAt(1.0, QColor(178, 178, 255, 28))
-    painter.setBrush(glass)
-    painter.setPen(QPen(QColor(255, 255, 255, 108), max(side * 0.012, 1.0)))
-    painter.drawEllipse(lens)
-
-    # Reflejo especular superior, contenido dentro del material.
-    sheen = QLinearGradient(0, lens.top(), 0, lens.center().y())
-    sheen.setColorAt(0.0, QColor(255, 255, 255, 118))
-    sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-    sheen_path = QPainterPath()
-    sheen_path.addEllipse(QRectF(
-        lens.left() + lens.width() * 0.09,
-        lens.top() + lens.height() * 0.07,
-        lens.width() * 0.82,
-        lens.height() * 0.43))
-    painter.fillPath(sheen_path, sheen)
-
-    # Sombra mínima y símbolo original en primer plano.
-    symbol_side = side * 0.49
-    symbol = QRectF(
-        outer + (side - symbol_side) / 2,
-        outer + side * 0.275,
-        symbol_side, symbol_side)
-    shadow_renderer = QSvgRenderer(QByteArray(
-        svg_source("stamp", "#24136B70", stroke_width=2.15).encode("utf-8")))
-    shadow_renderer.render(
-        painter, symbol.translated(0, max(side * 0.018, 0.5)))
-    symbol_renderer = QSvgRenderer(QByteArray(
-        svg_source("stamp", "#FFFFFF", stroke_width=2.15).encode("utf-8")))
-    symbol_renderer.render(painter, symbol)
-
-    # Borde exterior fino que recoge luz sin cambiar la silueta.
-    painter.restore()
-    painter.setBrush(Qt.BrushStyle.NoBrush)
-    painter.setPen(QPen(QColor(255, 255, 255, 82), max(side * 0.009, 0.8)))
-    edge = bounds.adjusted(side * 0.006, side * 0.006,
-                           -side * 0.006, -side * 0.006)
-    painter.drawRoundedRect(edge, radius, radius)
+    painter = QPainter(image)
+    QSvgRenderer(QByteArray(_APP_SVG)).render(painter, QRectF(outer, outer, side, side))
     painter.end()
     return image
 
@@ -321,3 +289,33 @@ def clear_cache() -> None:
     """Olvida los iconos rasterizados. Se llama al cambiar de tema."""
     pixmap.cache_clear()
     icon.cache_clear()
+
+
+def document_illustration(p, ratio: float) -> QPixmap:
+    """Hojas y rúbrica del estado inicial. Las dibujamos a la escala del monitor."""
+    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 128">
+      <circle cx="80" cy="64" r="61" fill="{p.accent_soft}"/>
+      <g stroke="{p.handle}" stroke-width="1.5" stroke-linejoin="round">
+        <rect x="41" y="23" width="69" height="88" rx="8" fill="{p.surface_alt}"
+              transform="rotate(-13 75 67)" stroke-opacity=".45"/>
+        <g transform="rotate(6 87 64)">
+          <path d="M60 14H104L124 34V101Q124 109 116 109H60Q52 109 52 101V22Q52 14 60 14Z"
+                fill="{p.surface}" stroke-opacity=".7"/>
+          <path d="M104 14V28Q104 34 110 34H124" fill="{p.accent_soft}"/>
+          <path d="M66 38H88M66 50H109M66 60H101" stroke-width="4"
+                stroke-linecap="round" stroke="{p.border_strong}"/>
+          <path d="M65 89C82 68 89 62 77 84C64 105 93 71 89 83C85 94 93 83 105 81"
+                stroke-width="2.8" stroke-linecap="round" fill="none"/>
+        </g>
+      </g>
+      <circle cx="122" cy="96" r="19" fill="{p.accent}" stroke="{p.surface}" stroke-width="3"/>
+      <path d="M114 96L120 102L130 90" fill="none" stroke="white" stroke-width="3"
+            stroke-linejoin="round" stroke-linecap="round"/>
+    </svg>"""
+    result = QPixmap(round(160 * ratio), round(128 * ratio))
+    result.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(result)
+    QSvgRenderer(QByteArray(svg.encode())).render(painter)
+    painter.end()
+    result.setDevicePixelRatio(ratio)
+    return result

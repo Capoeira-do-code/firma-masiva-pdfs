@@ -16,6 +16,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QProgressBar,
                                QStackedWidget, QVBoxLayout, QWidget)
 
+from ..i18n import tr
 from ...core.batch import BatchProgress, BatchReport
 from .. import icons, theme
 from ..theme import Space
@@ -110,7 +111,7 @@ class ProgressPanel(QFrame):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(Space.SM)
 
-        layout.addWidget(SectionTitle("Procesando documentos"))
+        layout.addWidget(SectionTitle(tr("Procesando documentos")))
 
         self._counter_label = QLabel("0 / 0")
         self._counter_label.setObjectName("Title")
@@ -131,9 +132,9 @@ class ProgressPanel(QFrame):
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        self._cancel = LabeledButton("close", "Cancelar", page)
+        self._cancel = LabeledButton("close", tr("Cancelar"), page)
         self._cancel.setToolTip(
-            "Se detiene después del documento actual; lo ya generado se conserva")
+            tr("Se detiene después del documento actual; lo ya generado se conserva"))
         self._cancel.clicked.connect(self._on_cancel)
         buttons.addWidget(self._cancel)
         layout.addLayout(buttons)
@@ -157,9 +158,9 @@ class ProgressPanel(QFrame):
 
         counters = QHBoxLayout()
         counters.setSpacing(Space.XL)
-        self._done_counter = _Counter("Correctos", "success", page)
-        self._error_counter = _Counter("Con error", "danger", page)
-        self._skipped_counter = _Counter("Omitidos", "warning", page)
+        self._done_counter = _Counter(tr("Correctos"), "success", page)
+        self._error_counter = _Counter(tr("Con error"), "danger", page)
+        self._skipped_counter = _Counter(tr("Omitidos"), "warning", page)
         counters.addWidget(self._done_counter)
         counters.addWidget(self._error_counter)
         counters.addWidget(self._skipped_counter)
@@ -171,14 +172,14 @@ class ProgressPanel(QFrame):
 
         buttons = QHBoxLayout()
         buttons.setSpacing(Space.SM)
-        self._open_folder = LabeledButton("folder", "Abrir carpeta", page,
+        self._open_folder = LabeledButton("folder", tr("Abrir carpeta"), page,
                                          primary=True)
         self._open_folder.clicked.connect(self.open_folder_requested.emit)
-        self._errors_button = LabeledButton("alert", "Ver errores", page)
+        self._errors_button = LabeledButton("alert", tr("Ver errores"), page)
         self._errors_button.clicked.connect(self.show_errors_requested.emit)
-        self._again = LabeledButton("refresh", "Procesar de nuevo", page)
+        self._again = LabeledButton("refresh", tr("Procesar de nuevo"), page)
         self._again.clicked.connect(self.process_again_requested.emit)
-        self._close = LabeledButton("close", "Cerrar", page)
+        self._close = LabeledButton("close", tr("Cerrar"), page)
         self._close.clicked.connect(self.close_requested.emit)
         buttons.addWidget(self._open_folder)
         buttons.addWidget(self._errors_button)
@@ -196,39 +197,39 @@ class ProgressPanel(QFrame):
         self._stack.setCurrentIndex(0)
         self._bar.setRange(0, 100)
         self._bar.setValue(0)
-        unit = "documento" if total == 1 else "documentos"
+        unit = tr("documento") if total == 1 else tr("documentos")
         self._counter_label.setText(f"0 / {total} {unit}")
-        self._current.setText("Preparando…")
+        self._current.setText(tr("Preparando…"))
         self._stats.setText("")
         self._cancel.setEnabled(True)
-        self._cancel.setText("Cancelar")
+        self._cancel.setText(tr("Cancelar"))
         self.show()
         self.raise_()
 
     def update_progress(self, progress: BatchProgress) -> None:
         self._bar.setValue(int(progress.percent))
-        unit = "documento" if progress.total == 1 else "documentos"
+        unit = tr("documento") if progress.total == 1 else tr("documentos")
         self._counter_label.setText(
             f"{progress.processed} / {progress.total} {unit}"
             f"    ·    {progress.percent:.0f} %")
         if progress.current_name:
             self._current.setText(progress.current_name)
 
-        parts = [f"Tiempo: {format_duration(progress.elapsed)}"]
+        parts = [tr("Tiempo: {0}", format_duration(progress.elapsed))]
         remaining = progress.estimated_remaining_seconds()
         if remaining is not None and progress.remaining:
-            parts.append(f"quedan unos {format_duration(remaining)}")
+            parts.append(tr("quedan unos {0}", format_duration(remaining)))
         if progress.failed:
-            parts.append(f"{progress.failed} con error")
+            parts.append(tr("{0} con error", progress.failed))
         if progress.skipped:
-            parts.append(f"{progress.skipped} omitidos")
+            parts.append(tr("{0} omitidos", progress.skipped))
         self._stats.setText("    ·    ".join(parts))
 
     def mark_cancelling(self) -> None:
         self._cancel.setEnabled(False)
-        self._cancel.setText("Cancelando…")
+        self._cancel.setText(tr("Cancelando…"))
         self._current.setText(
-            "Terminando el documento actual para no dejarlo a medias…")
+            tr("Terminando el documento actual para no dejarlo a medias…"))
 
     def _on_cancel(self) -> None:
         self.mark_cancelling()
@@ -247,11 +248,11 @@ class ProgressPanel(QFrame):
         done = len(report.succeeded)
 
         if report.cancelled:
-            title, icon_name, colour = "Proceso cancelado", "alert", p.warning
+            title, icon_name, colour = tr("Proceso cancelado"), "alert", p.warning
         elif errors:
-            title, icon_name, colour = "Terminado con errores", "alert", p.warning
+            title, icon_name, colour = tr("Terminado con errores"), "alert", p.warning
         else:
-            title, icon_name, colour = "Todo listo", "check", p.success
+            title, icon_name, colour = tr("Todo listo"), "check", p.success
         self._result_title.setText(title)
         self._result_icon.setPixmap(icons.pixmap(icon_name, colour, 22, ratio))
 
@@ -261,12 +262,12 @@ class ProgressPanel(QFrame):
         self._error_counter.setVisible(errors > 0)
         self._skipped_counter.setVisible(skipped > 0)
 
-        detail = [f"Tiempo total: {format_duration(report.elapsed)}"]
+        detail = [tr("Tiempo total: {0}", format_duration(report.elapsed))]
         if report.output_folders:
             detail.append(str(report.output_folders[0]))
         warnings = len(report.with_warnings)
         if warnings:
-            detail.append(f"{warnings} con avisos")
+            detail.append(tr("{0} con avisos", warnings))
         self._result_detail.setText("\n".join(detail))
 
         self._errors_button.setVisible(bool(errors or warnings))

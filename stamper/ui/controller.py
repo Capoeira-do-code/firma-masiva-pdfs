@@ -11,17 +11,19 @@ El controlador tampoco hace el trabajo pesado: se lo pasa a ``PDFEngine``,
 from __future__ import annotations
 
 import os
+import threading
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Sequence
 
 from PySide6.QtCore import QObject, QThreadPool, Signal
-from PySide6.QtGui import QGuiApplication, QPixmap, QUndoStack
+from PySide6.QtGui import QGuiApplication, QUndoStack
 
+from .i18n import error_text, tr
 from .. import VERSION
 from ..core import images as img_utils
-from ..core.batch import BatchProcessor, BatchReport, ItemResult
+from ..core.batch import BatchReport, ItemResult
 from ..core.errors import ImageLoadError
 from ..core.geometry import PageGeometry
 from ..core.models import (BatchPlacementMode, Element, FontFamily, ImageElement,
@@ -49,7 +51,7 @@ from .workers import (BatchWorker, MetadataResult, MetadataTask,
 
 # Los metadatos se leen por grupos: 1000 archivos generan 40 tareas en lugar de
 # 1000, lo que mantiene la interfaz fluida al soltar una carpeta entera.
-METADATA_CHUNK = 25
+METADATA_CHUNK = 8
 
 
 @dataclass(slots=True)
@@ -107,6 +109,12 @@ class AppController(QObject):
         self._placement_mode = self.settings.placement_mode
         self._template_name = str(self.settings.get("active_template", ""))
         self._pool = QThreadPool.globalInstance()
+        self.pdf_pool = QThreadPool(self)
+        self.pdf_pool.setMaxThreadCount(1)
+        self.pdf_pool.setExpiryTimeout(-1)
+        self._metadata_cancelled = threading.Event()
+        self._closing = False
+        self._update_prepared = False
         self._batch: BatchWorker | None = None
         self._discoveries: dict[str, _DiscoveryState] = {}
         self._update_busy = False
@@ -123,8 +131,8 @@ class AppController(QObject):
         self._saved_template_snapshot = self._template_snapshot()
         self._template_content_is_saved = False
 
-        self.documents.countChanged.connect(lambda _: self._emit_readiness())
-        self.undo_stack.indexChanged.connect(lambda _: self._emit_readiness())
+        self.documents.countChanged.connect(lambda _: self.refresh_readiness())
+        self.undo_stack.indexChanged.connect(lambda _: self.refresh_readiness())
 
     # ==================================================================
     # Estado básico
@@ -148,6 +156,10 @@ class AppController(QObject):
     @property
     def entry(self) -> DocumentEntry | None:
         return self._entry
+
+    @property
+    def batch_index(self) -> int:
+        return self.documents.batch_index(self._entry)
 
     @property
     def page_index(self) -> int:
@@ -256,9 +268,11 @@ class AppController(QObject):
         # El diálogo debe volver a abrirse en la carpeta elegida incluso si el
         # árbol está vacío o tarda bastante en producir el primer PDF.
         first = Path(paths[0])
-        self.settings.remember_folder(
-            "last_pdf_folder", first if first.is_dir() else first.parent)
-        self.message.emit("Buscando documentos PDF en la carpeta…", "info")
+        # No consultar la ruta en el hilo de Qt. Puede estar en un volumen remoto.
+        is_pdf = first.suffix.lower() == ".pdf"
+        self.settings.set("last_pdf_folder", str(first.parent if is_pdf else first))
+        if not is_pdf:
+            self.message.emit(tr("Buscando documentos PDF en la carpeta…"), "info")
         task = PdfDiscoveryTask(
             self.engine, paths, recursive=self.settings.include_subfolders)
         self._discoveries[task.job_id] = _DiscoveryState(task)
@@ -266,7 +280,8 @@ class AppController(QObject):
         task.signals.progress.connect(self._on_discovery_progress)
         task.signals.finished.connect(self._on_discovery_finished)
         task.signals.failed.connect(self._on_discovery_failed)
-        self._emit_discovery_progress()
+        self.refresh_discovery_progress()
+        self.refresh_readiness()
         self._pool.start(task)
 
     def _on_discovery_batch(self, job_id: str, found: list[Path]) -> None:
@@ -279,7 +294,7 @@ class AppController(QObject):
         state.skipped += len(found) - len(added)
         if added:
             self._scan_metadata(added)
-        self._emit_readiness()
+        self.refresh_readiness()
 
     def _on_discovery_progress(self, job_id: str, found: int,
                                folders: int) -> None:
@@ -288,9 +303,9 @@ class AppController(QObject):
             return
         state.found = found
         state.folders = folders
-        self._emit_discovery_progress()
+        self.refresh_discovery_progress()
 
-    def _emit_discovery_progress(self) -> None:
+    def refresh_discovery_progress(self) -> None:
         states = list(self._discoveries.values())
         self.discovery_progress.emit(
             bool(states),
@@ -305,51 +320,52 @@ class AppController(QObject):
         state.found = found
         state.folders = folders
         state.errors = errors
-        self._emit_discovery_progress()
+        self.refresh_discovery_progress()
+        self.refresh_readiness()
         if cancelled:
             return
 
         if state.added:
-            unit = "documento" if state.added == 1 else "documentos"
-            text = f"{state.added} {unit} añadidos"
+            text = tr("1 documento añadido") if state.added == 1 else tr("{0} documentos añadidos", state.added)
             if state.skipped:
-                text += f" ({state.skipped} ya estaban en la lista)"
+                text += tr(" ({0} ya estaban en la lista)", state.skipped)
             if errors:
-                text += f" · {errors} carpetas no accesibles"
+                text += tr(" · {0} carpetas no accesibles", errors)
             self.message.emit(text, "warning" if errors else "success")
         elif found:
             self.message.emit(
-                "Esos documentos ya estaban en la lista.", "info")
+                tr("Esos documentos ya estaban en la lista."), "info")
         else:
-            text = "No se ha encontrado ningún PDF en la selección."
+            text = tr("No se ha encontrado ningún PDF en la selección.")
             if errors:
-                text += f" No se pudieron revisar {errors} carpetas."
+                text += tr(" No se pudieron revisar {0} carpetas.", errors)
             self.message.emit(text, "warning")
 
     def _on_discovery_failed(self, job_id: str, error: str) -> None:
-        self._discoveries.pop(job_id, None)
-        self._emit_discovery_progress()
+        if self._discoveries.pop(job_id, None) is None:
+            return
+        self.refresh_discovery_progress()
+        self.refresh_readiness()
         self.message.emit(error, "danger")
 
     def _add_discovered_paths(self, found: Sequence[Path]) -> int:
         """Incorpora una búsqueda ya terminada y lanza los metadatos."""
         if not found:
             self.message.emit(
-                "No se ha encontrado ningún PDF en la selección.", "warning")
+                tr("No se ha encontrado ningún PDF en la selección."), "warning")
             return 0
         added = self.documents.add_paths(found)
         skipped = len(found) - len(added)
         if added:
             self.settings.remember_folder("last_pdf_folder", added[0].parent)
             self._scan_metadata(added)
-            unit = "documento" if len(added) == 1 else "documentos"
-            text = f"{len(added)} {unit} añadidos"
+            text = tr("1 documento añadido") if len(added) == 1 else tr("{0} documentos añadidos", len(added))
             if skipped:
-                text += f" ({skipped} ya estaban en la lista)"
+                text += tr(" ({0} ya estaban en la lista)", skipped)
             self.message.emit(text, "success")
         elif skipped:
-            self.message.emit("Esos documentos ya estaban en la lista.", "info")
-        self._emit_readiness()
+            self.message.emit(tr("Esos documentos ya estaban en la lista."), "info")
+        self.refresh_readiness()
         return len(added)
 
     def _scan_metadata(self, paths: Sequence[Path]) -> None:
@@ -357,11 +373,23 @@ class AppController(QObject):
         pending = list(paths)
         for start in range(0, len(pending), METADATA_CHUNK):
             chunk = pending[start:start + METADATA_CHUNK]
-            task = MetadataTask(self.engine, chunk)
+            task = MetadataTask(self.engine, chunk, self._metadata_cancelled)
             task.signals.batch_ready.connect(self._on_metadata_ready)
-            self._pool.start(task)
+            self.pdf_pool.start(task)
 
-    def _on_metadata_ready(self, results: list[MetadataResult]) -> None:
+    def cancel_imports(self) -> None:
+        """Descarta también los resultados que ya esperaban en la cola de Qt."""
+        for state in self._discoveries.values():
+            state.task.cancel()
+        self._discoveries.clear()
+        self._metadata_cancelled.set()
+        self._metadata_cancelled = threading.Event()
+        self.refresh_discovery_progress()
+        self.refresh_readiness()
+
+    def _on_metadata_ready(self, cancelled, results: list[MetadataResult]) -> None:
+        if cancelled.is_set():
+            return
         refresh_current = False
         for result in results:
             self.documents.set_metadata(result.source, result.info, result.error)
@@ -376,7 +404,7 @@ class AppController(QObject):
                     self._page_index = min(
                         self._page_index, entry.page_count - 1)
                 self.document_changed.emit(entry)
-        self._emit_readiness()
+        self.refresh_readiness()
 
     def select_document(self, entry: DocumentEntry | None) -> None:
         if self._placement_mode is BatchPlacementMode.PER_DOCUMENT:
@@ -394,7 +422,7 @@ class AppController(QObject):
         self.document_changed.emit(entry)
         if layout_changed:
             self.elements_changed.emit()
-        self._emit_readiness()
+        self.refresh_readiness()
 
     def set_page_index(self, index: int) -> None:
         count = self._entry.page_count if self._entry else 0
@@ -403,7 +431,7 @@ class AppController(QObject):
 
     def open_document(self, path: Path) -> None:
         if not reveal.open_path(path):
-            self.message.emit(f"No se ha podido abrir '{Path(path).name}'.", "warning")
+            self.message.emit(tr("No se ha podido abrir '{0}'.", Path(path).name), "warning")
 
     def reveal_document(self, path: Path) -> None:
         reveal.reveal_in_file_manager(path)
@@ -418,7 +446,7 @@ class AppController(QObject):
                 self._aspect_cache.pop(self._aspect_key(existing), None)
                 self._record_current_element_layout(element)
                 self.element_changed.emit(element.id)
-                self._emit_readiness()
+                self.refresh_readiness()
                 return
         self.insert_element(element, -1)
 
@@ -431,7 +459,7 @@ class AppController(QObject):
             element.id, (element.placement.copy(), element.pages.copy()))
         self._record_current_element_layout(element)
         self.elements_changed.emit()
-        self._emit_readiness()
+        self.refresh_readiness()
 
     def take_element(self, element_id: str) -> tuple[Element, int] | None:
         for index, existing in enumerate(self._elements):
@@ -443,7 +471,7 @@ class AppController(QObject):
                 for layout in self._document_layouts.values():
                     layout.pop(element_id, None)
                 self.elements_changed.emit()
-                self._emit_readiness()
+                self.refresh_readiness()
                 return (existing, index)
         return None
 
@@ -485,7 +513,7 @@ class AppController(QObject):
         try:
             info = img_utils.inspect_image(path)
         except ImageLoadError as exc:
-            self.message.emit(exc.user_message, "danger")
+            self.message.emit(error_text(exc), "danger")
             return None
 
         placement = self.default_placement()
@@ -509,20 +537,20 @@ class AppController(QObject):
             pages=pages.copy() if pages is not None else PageSelection(),
         )
         self.undo_stack.push(AddElementCommand(self, element, None,
-                                               f"Añadir {element.name}"))
+                                               tr("Añadir {0}", element.name)))
         self.settings.remember_folder("last_image_folder", path.parent)
         return element
 
     def add_text_element(self) -> TextElement:
         placement = self.default_placement()
         placement.keep_aspect = False
-        element = TextElement(name="Texto", text="Firmado el {date}",
+        element = TextElement(name=tr("Texto"), text=tr("Firmado el {date}"),
                               font_size=11.0, placement=placement,
                               pages=PageSelection())
         width, height = self.engine.text_natural_size(element)
         element.placement.width = width
         element.placement.height = height
-        self.undo_stack.push(AddElementCommand(self, element, None, "Añadir texto"))
+        self.undo_stack.push(AddElementCommand(self, element, None, tr("Añadir texto")))
         return element
 
     def remove_element(self, element_id: str) -> None:
@@ -535,7 +563,7 @@ class AppController(QObject):
         if element is None:
             return
         copy = element.copy(new_id=True)
-        copy.name = f"{element.name} copia"
+        copy.name = tr("{0} copia", element.name)
         # Se desplaza un poco para que no quede exactamente encima y se vea que
         # hay dos elementos.
         offset = mm_to_pt(4.0)
@@ -546,7 +574,7 @@ class AppController(QObject):
             copy.placement, rect.moved(offset, offset), geometry)
         index = self._elements.index(element) + 1
         self.undo_stack.push(AddElementCommand(self, copy, index,
-                                               f"Duplicar {element.name}"))
+                                               tr("Duplicar {0}", element.name)))
 
     def toggle_element(self, element_id: str, enabled: bool) -> None:
         element = self.element(element_id)
@@ -556,7 +584,7 @@ class AppController(QObject):
         after = element.copy()
         after.enabled = bool(enabled)
         self._push_snapshot(before, after,
-                            "Activar elemento" if enabled else "Desactivar elemento")
+                            tr("Activar elemento") if enabled else tr("Desactivar elemento"))
 
     def rename_element(self, element_id: str, name: str) -> None:
         element = self.element(element_id)
@@ -566,7 +594,7 @@ class AppController(QObject):
         before = element.copy()
         after = element.copy()
         after.name = cleaned
-        self._push_snapshot(before, after, "Renombrar elemento")
+        self._push_snapshot(before, after, tr("Renombrar elemento"))
 
     def reorder(self, ordered_ids: Sequence[str]) -> None:
         current = self.element_order()
@@ -580,21 +608,9 @@ class AppController(QObject):
         self.replace_element(after)
         self.undo_stack.push(ElementSnapshotCommand(self, before, after, text))
 
-    def preview_placement(self, element_id: str, placement: Placement) -> None:
-        """Aplica una colocación sin registrarla para deshacer.
-
-        Se usa mientras se arrastra un deslizador: el lienzo se actualiza al
-        instante y el paso de deshacer se crea al soltar.
-        """
-        element = self.element(element_id)
-        if element is None:
-            return
-        element.placement = placement
-        self.element_changed.emit(element_id)
-
     def commit_placement(self, element_id: str, placement: Placement,
                          *, before: Placement | None = None,
-                         text: str = "Mover el elemento") -> None:
+                         text: str = "") -> None:
         element = self.element(element_id)
         if element is None:
             return
@@ -607,7 +623,7 @@ class AppController(QObject):
             # El tamaño del texto lo manda la tipografía; si el usuario ha
             # arrastrado una esquina se traduce a tamaño de letra.
             after = self._rescale_text(after, placement)
-        self._push_snapshot(snapshot, after, text)
+        self._push_snapshot(snapshot, after, text or tr("Mover el elemento"))
 
     def _rescale_text(self, element: TextElement, placement: Placement) -> TextElement:
         """Convierte un cambio de caja de un texto en un cambio de tamaño de letra."""
@@ -633,9 +649,9 @@ class AppController(QObject):
         width, height = self.engine.text_natural_size(after)
         after.placement.width = width
         after.placement.height = height
-        if after.name in ("Texto", before.describe()):
-            after.name = after.describe() or "Texto"
-        self._push_snapshot(before, after, "Editar el texto")
+        if after.name in (tr("Texto"), before.describe()):
+            after.name = after.describe() or tr("Texto")
+        self._push_snapshot(before, after, tr("Editar el texto"))
 
     def update_font(self, element_id: str, family: FontFamily, size: float,
                     bold: bool, italic: bool) -> None:
@@ -654,7 +670,7 @@ class AppController(QObject):
         width, height = self.engine.text_natural_size(after)
         after.placement.width = width
         after.placement.height = height
-        self._push_snapshot(before, after, "Cambiar la letra")
+        self._push_snapshot(before, after, tr("Cambiar la letra"))
 
     def update_colour(self, element_id: str,
                       colour: tuple[float, float, float]) -> None:
@@ -664,7 +680,7 @@ class AppController(QObject):
         before = element.copy()
         after = element.copy()
         after.color = colour
-        self._push_snapshot(before, after, "Cambiar el color")
+        self._push_snapshot(before, after, tr("Cambiar el color"))
 
     def update_pages(self, element_id: str, selection: PageSelection) -> None:
         element = self.element(element_id)
@@ -676,7 +692,7 @@ class AppController(QObject):
         before = element.copy()
         after = element.copy()
         after.pages = selection.copy()
-        self._push_snapshot(before, after, "Cambiar la página")
+        self._push_snapshot(before, after, tr("Cambiar la página"))
 
     def update_white_removal(self, element_id: str, settings: WhiteRemoval) -> None:
         element = self.element(element_id)
@@ -685,7 +701,7 @@ class AppController(QObject):
         before = element.copy()
         after = element.copy()
         after.white_removal = settings.copy()
-        self._push_snapshot(before, after, "Ajustar el fondo blanco")
+        self._push_snapshot(before, after, tr("Ajustar el fondo blanco"))
         if after.stamp_id:
             self.library.remember_use(after.stamp_id, white_removal=settings)
             self.stamps_changed.emit()
@@ -697,7 +713,7 @@ class AppController(QObject):
         try:
             info = img_utils.inspect_image(image_path)
         except ImageLoadError as exc:
-            self.message.emit(exc.user_message, "danger")
+            self.message.emit(error_text(exc), "danger")
             return
         before = element.copy()
         after = element.copy()
@@ -706,7 +722,7 @@ class AppController(QObject):
         if after.placement.keep_aspect:
             after.placement.height = max(after.placement.width / info.aspect, 1.0)
         self._aspect_cache.pop(self._aspect_key(before), None)
-        self._push_snapshot(before, after, "Cambiar la imagen")
+        self._push_snapshot(before, after, tr("Cambiar la imagen"))
 
     def center_element(self, element_id: str, horizontal: bool,
                        vertical: bool) -> None:
@@ -716,8 +732,8 @@ class AppController(QObject):
         placement = PlacementEngine.center_on_page(
             element.placement, self.page_geometry(), self.natural_aspect(element),
             horizontal=horizontal, vertical=vertical)
-        label = ("Centrar" if horizontal and vertical
-                 else "Centrar en X" if horizontal else "Centrar en Y")
+        label = (tr("Centrar") if horizontal and vertical
+                 else tr("Centrar en X") if horizontal else tr("Centrar en Y"))
         self.commit_placement(element_id, placement, text=label)
 
     def nudge_element(self, element_id: str, dx: float, dy: float) -> None:
@@ -727,7 +743,7 @@ class AppController(QObject):
         placement = PlacementEngine.nudge(element.placement, dx, dy,
                                           self.page_geometry(),
                                           self.natural_aspect(element))
-        self.commit_placement(element_id, placement, text="Desplazar el elemento")
+        self.commit_placement(element_id, placement, text=tr("Desplazar el elemento"))
 
     # ==================================================================
     # Biblioteca de sellos
@@ -744,16 +760,15 @@ class AppController(QObject):
                 stamp = self.library.add_file(path)
                 added.append(stamp.id)
             except ImageLoadError as exc:
-                self.message.emit(exc.user_message, "danger")
+                self.message.emit(error_text(exc), "danger")
         if added:
             self.stamps_changed.emit()
             self.settings.remember_folder("last_image_folder", Path(raw_paths[0]).parent)
-            unit = "sello" if len(added) == 1 else "sellos"
-            self.message.emit(f"{len(added)} {unit} añadidos a la biblioteca",
+            self.message.emit(tr("Añadidos a la biblioteca · {0}", len(added)),
                               "success")
         elif raw_paths:
             self.message.emit(
-                "Ninguno de esos archivos es una imagen que se pueda usar.",
+                tr("Ninguno de esos archivos es una imagen que se pueda usar."),
                 "warning")
         return added
 
@@ -773,26 +788,26 @@ class AppController(QObject):
 
         image = clipboard.image()
         if image is None or image.isNull():
-            self.message.emit("El portapapeles no contiene ninguna imagen.", "info")
+            self.message.emit(tr("El portapapeles no contiene ninguna imagen."), "info")
             return None
 
         from PySide6.QtCore import QBuffer, QIODevice
         buffer = QBuffer()
         buffer.open(QIODevice.OpenModeFlag.WriteOnly)
         if not image.save(buffer, "PNG"):
-            self.message.emit("No se ha podido leer la imagen del portapapeles.",
+            self.message.emit(tr("No se ha podido leer la imagen del portapapeles."),
                               "danger")
             return None
         data = bytes(buffer.data())
         buffer.close()
         try:
             stamp = self.library.add_bytes(
-                data, name=f"Pegado {datetime.now().strftime('%H:%M')}")
+                data, name=tr("Pegado {0}", datetime.now().strftime('%H:%M')))
         except ImageLoadError as exc:
-            self.message.emit(exc.user_message, "danger")
+            self.message.emit(error_text(exc), "danger")
             return None
         self.stamps_changed.emit()
-        self.message.emit("Sello creado desde el portapapeles", "success")
+        self.message.emit(tr("Sello creado desde el portapapeles"), "success")
         return stamp.id
 
     def apply_stamp(self, stamp_id: str, *, page_number: int | None = None,
@@ -806,7 +821,7 @@ class AppController(QObject):
         if stamp is None:
             return None
         if not stamp.exists():
-            self.message.emit(f"El archivo del sello '{stamp.name}' ya no esta.",
+            self.message.emit(tr("El archivo del sello '{0}' ya no esta.", stamp.name),
                               "danger")
             return None
         pages = (PageSelection(PageScope.SPECIFIC, max(int(page_number), 1))
@@ -825,7 +840,7 @@ class AppController(QObject):
             if after.placement.keep_aspect:
                 after.placement.height = max(after.placement.width / stamp.aspect, 1.0)
             self._aspect_cache.pop(self._aspect_key(before), None)
-            self._push_snapshot(before, after, f"Usar {stamp.name}")
+            self._push_snapshot(before, after, tr("Usar {0}", stamp.name))
             target = self.element(after.id)  # instantánea ya sustituida
         else:
             target = self.add_image_element(
@@ -845,32 +860,6 @@ class AppController(QObject):
         self.library.remove(stamp_id)
         self.stamps_changed.emit()
 
-    def element_pixmap(self, element: Element) -> QPixmap | None:
-        """Imagen que el lienzo dibuja para un elemento de imagen.
-
-        Se pide sin opacidad y sin giro: de eso se encarga el lienzo, para que
-        mover los deslizadores se vea al momento.
-        """
-        if not isinstance(element, ImageElement) or not element.image_path:
-            return None
-        geometry = self.page_geometry()
-        rect = PlacementEngine.resolve(element.placement, geometry,
-                                       self.natural_aspect(element))
-        try:
-            prepared = img_utils.prepare_image(
-                element.image_path,
-                white_removal=element.white_removal,
-                opacity=1.0, extra_rotation_ccw=0.0,
-                target_width_pt=rect.width * 3.0,
-                target_height_pt=rect.height * 3.0,
-                max_dpi=self.settings.max_stamp_dpi)
-        except ImageLoadError:
-            return None
-        pixmap = QPixmap()
-        if not pixmap.loadFromData(prepared.data):
-            return None
-        return pixmap
-
     # ==================================================================
     # Salida y ajustes
     # ==================================================================
@@ -878,7 +867,7 @@ class AppController(QObject):
         self._output = config.copy()
         self.settings.output = self._output
         self.output_changed.emit(self._output)
-        self._emit_readiness()
+        self.refresh_readiness()
 
     def set_output_folder(self, folder: str | Path) -> None:
         config = self._output.copy()
@@ -890,7 +879,8 @@ class AppController(QObject):
     def set_missing_page_policy(self, policy: MissingPagePolicy) -> None:
         self._policy = policy
         self.settings.missing_page_policy = policy
-        self._emit_readiness()
+        self.elements_changed.emit()
+        self.refresh_readiness()
 
     def set_placement_mode(self, mode: BatchPlacementMode) -> None:
         """Cambia entre una colocación común y una por cada PDF."""
@@ -911,12 +901,11 @@ class AppController(QObject):
             }
             self._document_layouts = {}
             self._capture_current_document_layout()
-            message = ("Modo por documento: selecciona cada PDF y coloca sus "
-                       "firmas donde corresponda.")
+            message = (tr("Modo por documento: selecciona cada PDF y coloca sus firmas donde corresponda."))
         else:
             self._individual_defaults.clear()
             self._document_layouts.clear()
-            message = "La posición visible se aplicará a todos los documentos."
+            message = tr("La posición visible se aplicará a todos los documentos.")
 
         self.settings.placement_mode = mode
         self.placement_mode_changed.emit(mode)
@@ -993,99 +982,96 @@ class AppController(QObject):
     # ==================================================================
     # Actualizaciones
     # ==================================================================
+    @property
+    def busy_for_update(self) -> bool:
+        return bool(self.documents.rowCount() or self._discoveries or self.batch_running
+                    or self.has_unsaved_changes or self.pdf_pool.activeThreadCount())
+
     def check_for_updates(self, *, manual: bool = False) -> bool:
-        """Comprueba la última release privada y la prepara si es más nueva."""
-        if self._update_busy:
+        """Consulta GitHub y prepara el paquete estable compatible."""
+        if self._closing:
+            return False
+        if self._update_busy or self._update_prepared:
             if manual:
-                self.message.emit("Ya se está comprobando la actualización.", "info")
+                self.message.emit(tr("Ya se está comprobando la actualización."), "info")
             return False
         if not self.settings.auto_updates and not manual:
             return False
-        if not self.updater.supported:
-            if manual:
-                self.message.emit(
-                    "La actualización automática está disponible en macOS.", "info")
+        if not self.updater.supported or (not manual and not self.updater.can_install):
             return False
-        try:
-            token = self.updater.credentials.load()
-        except UpdateError as exc:
-            if manual:
-                self.message.emit(str(exc), "warning")
-            else:
-                self.log.warning(f"Actualizador: {exc}")
-            return False
-        if not token:
-            if manual:
-                self.message.emit(
-                    "Guarda primero un token de GitHub en Configuración.", "warning")
-            return False
-
         self._update_busy = True
         self._update_manual = bool(manual)
         if manual:
-            self.message.emit("Buscando actualizaciones…", "info")
-        task = UpdateCheckTask(self.updater, token)
+            self.message.emit(tr("Buscando actualizaciones…"), "info")
+        task = UpdateCheckTask(self.updater)
         task.signals.finished.connect(self._on_update_checked)
         task.signals.failed.connect(self._on_update_failed)
         self._pool.start(task)
         return True
 
     def _on_update_checked(self, info: UpdateInfo | None) -> None:
+        if self._closing:
+            return
         if info is None:
             self._update_busy = False
             if self._update_manual:
                 self.message.emit(
-                    f"Ya tienes la versión más reciente ({VERSION}).", "success")
+                    tr("Ya tienes la versión más reciente ({0}).", VERSION), "success")
             self._update_manual = False
             return
-        try:
-            token = self.updater.credentials.load()
-        except UpdateError as exc:
-            self._on_update_failed(str(exc))
+        if not self.updater.can_install:
+            self._update_busy = False
+            self._update_manual = False
+            self.message.emit(f"GitHub Releases · v{info.version}", "info")
             return
-        if not token:
-            self._on_update_failed(
-                "El token de GitHub ya no está disponible en el Llavero.")
+        if not self.settings.auto_updates and not self._update_manual:
+            self._update_busy = False
             return
-        self.log.info(f"Actualización {info.version} disponible; descargando")
+        self.log.info(tr("Actualización {0} disponible; descargando", info.version))
         self.message.emit(
-            f"Descargando la actualización {info.version}…", "info")
-        task = UpdateDownloadTask(self.updater, info, token)
+            tr("Descargando la actualización {0}…", info.version), "info")
+        task = UpdateDownloadTask(self.updater, info)
         task.signals.finished.connect(self._on_update_prepared)
         task.signals.failed.connect(self._on_update_failed)
         self._pool.start(task)
 
     def _on_update_prepared(self, prepared: PreparedUpdate) -> None:
+        if self._closing or (not self.settings.auto_updates and not self._update_manual):
+            self._update_busy = False
+            self.updater.discard(prepared)
+            return
+        self._update_prepared = True
         self._update_busy = False
         self._update_manual = False
         self.log.info(
-            f"Actualización {prepared.info.version} descargada y verificada")
+            tr("Actualización {0} descargada y verificada", prepared.info.version))
         self.update_ready.emit(prepared)
 
     def _on_update_failed(self, message: str) -> None:
         manual = self._update_manual
         self._update_busy = False
         self._update_manual = False
-        self.log.warning(f"Actualizador: {message}")
+        self.log.warning(tr("Actualizador: {0}", message))
         if manual:
             self.message.emit(message, "warning")
 
     def install_update(self, prepared: PreparedUpdate) -> bool:
         try:
             self.updater.launch_installer(prepared)
-        except UpdateError as exc:
-            self.log.error(f"Actualizador: {exc}")
+        except (UpdateError, OSError) as exc:
+            self._update_prepared = False
+            self.log.error(tr("Actualizador: {0}", exc))
             self.message.emit(str(exc), "danger")
             return False
         self.log.info(
-            f"Instalando la actualización {prepared.info.version} al cerrar")
+            tr("Instalando la actualización {0} al cerrar", prepared.info.version))
         return True
 
     # ==================================================================
     # Plantillas
     # ==================================================================
     def current_template(self, name: str = "") -> Template:
-        return Template(name=name or self._template_name or "Sin título",
+        return Template(name=name or self._template_name or tr("Sin título"),
                         elements=[e.copy() for e in self._elements],
                         output=self._output.copy(),
                         missing_page_policy=self._policy)
@@ -1095,31 +1081,30 @@ class AppController(QObject):
         if not cleaned:
             return False
         if not self._elements and not allow_empty:
-            self.message.emit("Añade al menos un elemento antes de guardar la "
-                              "plantilla.", "warning")
+            self.message.emit(tr("Añade al menos un elemento antes de guardar la plantilla."), "warning")
             return False
         entry = self.templates.save(self.current_template(cleaned))
         if entry is None:
-            self.message.emit("No se ha podido guardar la plantilla.", "danger")
+            self.message.emit(tr("No se ha podido guardar la plantilla."), "danger")
             return False
         self._template_name = entry.name
         self.settings.set("active_template", entry.name)
         self._mark_template_saved()
         self.templates_changed.emit()
-        self.message.emit(f"Plantilla '{entry.name}' guardada", "success")
+        self.message.emit(tr("Plantilla '{0}' guardada", entry.name), "success")
         return True
 
     def load_template(self, name: str) -> bool:
         template = self.templates.get(name)
         if template is None:
-            self.message.emit(f"No se encuentra la plantilla '{name}'.", "warning")
+            self.message.emit(tr("No se encuentra la plantilla '{0}'.", name), "warning")
             return False
 
         missing = self.templates.relink_images(template, self._resolve_stamp_image)
         before = [e.copy() for e in self._elements]
         after = [e.copy() for e in template.elements]
         self.undo_stack.push(ReplaceAllCommand(self, before, after,
-                                              f"Cargar '{template.name}'"))
+                                              tr("Cargar '{0}'", template.name)))
         self._policy = template.missing_page_policy
         self.settings.missing_page_policy = self._policy
         output = template.output.copy()
@@ -1137,10 +1122,10 @@ class AppController(QObject):
         if missing:
             names = ", ".join(missing)
             self.message.emit(
-                f"La plantilla se ha cargado, pero faltan las imágenes de: {names}",
+                tr("La plantilla se ha cargado, pero faltan las imágenes de: {0}", names),
                 "warning")
         else:
-            self.message.emit(f"Plantilla '{template.name}' cargada", "success")
+            self.message.emit(tr("Plantilla '{0}' cargada", template.name), "success")
         return True
 
     def _resolve_stamp_image(self, stamp_id: str | None,
@@ -1167,23 +1152,23 @@ class AppController(QObject):
                 self.settings.set("active_template", "")
                 self._template_content_is_saved = False
             self.templates_changed.emit()
-            self.message.emit(f"Plantilla '{name}' eliminada", "info")
+            self.message.emit(tr("Plantilla '{0}' eliminada", name), "info")
 
     def export_template(self, name: str, destination: Path) -> None:
         if self.templates.export(name, destination):
-            self.message.emit(f"Plantilla exportada a '{destination.name}'",
+            self.message.emit(tr("Plantilla exportada a '{0}'", destination.name),
                               "success")
         else:
-            self.message.emit("No se ha podido exportar la plantilla.", "danger")
+            self.message.emit(tr("No se ha podido exportar la plantilla."), "danger")
 
     def import_template(self, source: Path) -> None:
         entry = self.templates.import_file(source)
         if entry is None:
-            self.message.emit("Ese archivo no contiene una plantilla válida.",
+            self.message.emit(tr("Ese archivo no contiene una plantilla válida."),
                               "danger")
             return
         self.templates_changed.emit()
-        self.message.emit(f"Plantilla '{entry.name}' importada", "success")
+        self.message.emit(tr("Plantilla '{0}' importada", entry.name), "success")
 
     # ==================================================================
     # Comprobaciones y proceso
@@ -1204,28 +1189,32 @@ class AppController(QObject):
         La carpeta de destino **no** está aquí a propósito: se pide al pulsar.
         """
         problems: list[str] = []
-        if not self.documents.rowCount():
-            problems.append("Añade documentos a la lista.")
+        if self._discoveries or self.documents.pending_count:
+            problems.append(tr("Leyendo documentos…"))
+        elif not self.documents.rowCount():
+            problems.append(tr("Añade documentos a la lista."))
+        elif not self.documents.usable_count:
+            problems.append(tr("Ninguno de los documentos se puede procesar."))
         if not self.active_elements:
-            problems.append("Añade una firma, un sello o un texto.")
+            problems.append(tr("Añade una firma, un sello o un texto."))
         if problems:
             return problems
 
         for element in self.active_elements:
             if isinstance(element, ImageElement):
                 if not element.image_path:
-                    problems.append(f"El elemento '{element.name}' no tiene imagen.")
+                    problems.append(tr("El elemento '{0}' no tiene imagen.", element.name))
                 elif not Path(element.image_path).is_file():
                     problems.append(
-                        f"No se encuentra la imagen de '{element.name}'.")
+                        tr("No se encuentra la imagen de '{0}'.", element.name))
             elif isinstance(element, TextElement) and not element.text.strip():
-                problems.append(f"El texto '{element.name}' está vacío.")
+                problems.append(tr("El texto '{0}' está vacío.", element.name))
             page_problem = element.pages.validate()
             if page_problem:
-                problems.append(f"Página de '{element.name}': {page_problem}")
+                problems.append(tr("Página de '{0}': {1}", element.name, page_problem))
         return problems
 
-    def _emit_readiness(self) -> None:
+    def refresh_readiness(self) -> None:
         problems = self.blocking_problems()
         self.readiness_changed.emit(not problems,
                                     problems[0] if problems else "")
@@ -1254,9 +1243,8 @@ class AppController(QObject):
             return element.pages.describe()
         resolution = element.pages.resolve(entry.info.page_count, self._policy)
         if resolution.index is None:
-            return (f"no se aplica en este documento "
-                    f"(solo tiene {resolution.page_count} páginas)")
-        return f"se aplica en la página {resolution.index + 1}"
+            return (tr("no se aplica en este documento (solo tiene {0} páginas)", resolution.page_count))
+        return tr("se aplica en la página {0}", resolution.index + 1)
 
     def validate_all_documents(self) -> str:
         """Comprueba la configuración contra todos los documentos de la lista.
@@ -1267,7 +1255,7 @@ class AppController(QObject):
         """
         entries = [e for e in self.documents.entries if e.is_usable()]
         if not entries:
-            return "Todavía no hay documentos con información leída."
+            return tr("Todavía no hay documentos con información leída.")
 
         without_pages: list[str] = []
         substituted: list[str] = []
@@ -1295,21 +1283,20 @@ class AppController(QObject):
                 without_pages.append(entry.name)
 
         self.documents.reset_statuses()
-        parts = [f"Configuración comprobada en {len(entries)} documentos."]
+        parts = [tr("Configuración comprobada en {0} documentos.", len(entries))]
         if without_pages:
-            parts.append(f"{len(without_pages)} se omitirán por no tener la "
-                         f"página pedida.")
+            parts.append(tr("{0} se omitirán por no tener la página pedida.", len(without_pages)))
         if substituted:
-            parts.append(f"En {len(substituted)} se usará la última página.")
+            parts.append(tr("En {0} se usará la última página.", len(substituted)))
         if overflowing:
-            parts.append(f"En {len(overflowing)} el sello sobresale de la página.")
+            parts.append(tr("En {0} el sello sobresale de la página.", len(overflowing)))
         if not without_pages and not substituted and not overflowing:
-            parts.append("Todos encajan correctamente.")
+            parts.append(tr("Todos encajan correctamente."))
         return " ".join(parts)
 
     def start_batch(self) -> bool:
         """Lanza el proceso del lote en un hilo aparte."""
-        if self._batch is not None and self._batch.isRunning():
+        if self._batch is not None:
             return False
         problems = self.blocking_problems()
         if problems:
@@ -1318,23 +1305,13 @@ class AppController(QObject):
 
         sources = self.documents.usable_paths()
         if not sources:
-            self.message.emit("Ninguno de los documentos se puede procesar.",
+            self.message.emit(tr("Ninguno de los documentos se puede procesar."),
                               "warning")
             return False
 
-        # Comprobación completa justo antes de empezar: incluye que la carpeta
-        # de destino exista y se pueda escribir, que es lo que de otro modo se
-        # descubriría a mitad del lote.
+        # La comprobación de escritura puede acceder a discos de red.
+        # BatchWorker la ejecuta antes del primer documento.
         layouts = self.elements_by_source(sources)
-        preflight = BatchProcessor(self.engine, self.active_elements,
-                                   self._output,
-                                   missing_page_policy=self._policy,
-                                   elements_by_source=layouts)
-        problems = preflight.validate(sources)
-        if problems:
-            self.message.emit(problems[0], "danger")
-            return False
-
         self.documents.reset_statuses()
         folder = self.output_folder_for_current()
         self.log.batch_started(len(sources), template=self._template_name,
@@ -1343,13 +1320,13 @@ class AppController(QObject):
         self._batch = BatchWorker(self.engine, self.active_elements, self._output,
                                   sources, missing_page_policy=self._policy,
                                   elements_by_source=layouts,
-                                  log=self.log, parent=self)
-        self._batch.progress.connect(self.batch_progress.emit)
-        self._batch.item_done.connect(self._on_item_done)
-        self._batch.completed.connect(self._on_batch_completed)
-        self._batch.failed.connect(self._on_batch_failed)
+                                  log=self.log)
+        self._batch.signals.progress.connect(self.batch_progress.emit)
+        self._batch.signals.item_done.connect(self._on_item_done)
+        self._batch.signals.completed.connect(self._on_batch_completed)
+        self._batch.signals.failed.connect(self._on_batch_failed)
         self.batch_started.emit(len(sources))
-        self._batch.start()
+        self.pdf_pool.start(self._batch, 2)
         self._remember_stamp_usage()
         return True
 
@@ -1382,32 +1359,23 @@ class AppController(QObject):
         self.batch_failed.emit(message)
 
     def cancel_batch(self) -> None:
-        if self._batch is not None and self._batch.isRunning():
+        if self._batch is not None:
             self._batch.cancel()
-            self.log.warning("Cancelación solicitada por el usuario")
+            self.log.warning(tr("Cancelación solicitada por el usuario"))
 
     @property
     def batch_running(self) -> bool:
-        return self._batch is not None and self._batch.isRunning()
+        return self._batch is not None
 
-    def wait_for_batch(self, milliseconds: int = 8000) -> bool:
-        """Espera a que el lote termine. Se usa al cerrar la ventana."""
-        if self._batch is None:
-            return True
-        self._batch.cancel()
-        return self._batch.wait(milliseconds)
+    def prepare_close(self) -> None:
+        self._closing = True
+        self.cancel_imports()
+        self.cancel_batch()
 
-    # ==================================================================
-    # Cierre
-    # ==================================================================
     def shutdown(self) -> None:
-        """Guarda los ajustes y suelta los recursos."""
-        self.wait_for_batch(4000)
-        for state in self._discoveries.values():
-            state.task.cancel()
-        # Las tareas de renderizado en vuelo terminarian emitiendo señales hacia
-        # widgets ya destruidos, así que se espera a que el pool se vacie.
-        self._pool.waitForDone(3000)
+        """La ventana deja de recibir avisos sin bloquear el bucle de Qt."""
+        if not self._closing:
+            self.prepare_close()
         # Puede que la ventana ya las haya desconectado al cerrarse; desconectar
         # dos veces solo produce un aviso de Qt que aquí no aporta nada.
         import warnings

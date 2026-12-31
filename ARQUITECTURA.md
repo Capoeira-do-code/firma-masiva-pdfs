@@ -297,11 +297,31 @@ recibe callbacks y no sabe en qué hilo corre.
 Medido: 300 documentos de 12 páginas (83 MB, 3.600 páginas selladas) →
 memoria de 57 MB a 59 MB.
 
+Al abrir el importador desde el panel de firmas o la configuración, se lee
+`SettingsStore.signature_sources`. Guarda los identificadores de aplicaciones
+habilitadas y las rutas de las carpetas elegidas. Primero se inspecciona el
+nivel superior de cada carpeta personalizada. Después se buscan los perfiles
+habilitados de Foxit, Adobe, Nitro o PDF-XChange según la plataforma. Una
+selección manual se limita a las rutas elegidas en esa operación.
+`services/signature_import.py` busca en rutas conocidas, prepara las imágenes
+y compara las huellas de los PNG. Una búsqueda admite hasta 128 archivos,
+48 páginas y 48 MiB de imágenes preparadas. El motor dibuja cada página con
+un máximo de cuatro millones de píxeles. La biblioteca solo escribe las
+imágenes seleccionadas y actualiza el índice una vez. Si el guardado falla,
+descarta las copias nuevas y conserva los archivos anteriores.
+
 ### 7.3 Que la interfaz no se congele
 
-- Renderizado y metadatos: `QThreadPool` (tareas cortas y descartables).
-- Lote y prueba: `QThread` dedicado (tarea larga, cancelable).
-- Nada que toque un PDF corre en el hilo de la interfaz.
+El controlador usa un `QThreadPool` con un único hilo para serializar el
+acceso a PyMuPDF. Las tareas `QRunnable` de exportación y prueba tienen la
+prioridad más alta. Les siguen las vistas previas, que pueden adelantarse
+a los grupos de metadatos pendientes. La búsqueda de archivos y la consulta
+de actualizaciones usan el grupo general de Qt.
+
+Al vaciar la cola se cancela la importación y se descartan sus resultados
+pendientes. La exportación espera a que se termine de leer toda la selección.
+Al cerrar durante un lote se pide la cancelación y se comprueba con un
+temporizador cuándo termina la escritura del documento en curso.
 
 **Tokens de renderizado.** Cada petición lleva un número creciente y la vista
 solo acepta el más alto. Sin esto, mover el zoom rápido hace que llegue un
@@ -410,6 +430,22 @@ sigue viendo su trabajo detrás.
 Las confirmaciones usan un aviso breve que se va solo, en lugar de un diálogo
 que obliga a hacer clic en Aceptar.
 
+El menú **Tutorial** y el atajo **F1** abren una guía con siete temas que
+puede permanecer visible durante la edición. Al cambiar el idioma se reconstruyen
+los controles y se conserva la instancia de `AppController`, incluida la pila
+de deshacer. `ui/i18n.py` lee los textos base de `ui/translations.py` y carga
+bajo demanda el JSON de `ui/locales/` correspondiente al idioma activo. Si
+falta una entrada se usa la inglesa o, en su defecto, el original español.
+El selector de `ui/language_dialog.py` usa los nombres y códigos registrados
+en `languages.py`. Qt determina la dirección de lectura y el visor del PDF
+conserva su orientación.
+
+Para añadir un idioma, registra el código y los nombres en `languages.py`,
+copia un catálogo a `ui/locales/<código>.json` y traduce sus valores.
+Conserva las claves, las variables de formato, los atajos y los filtros.
+`python -m pytest tests/test_languages.py` comprueba estas condiciones.
+Setuptools y PyInstaller incluyen automáticamente los archivos JSON.
+
 ### 12.2 Tema
 
 Todo el aspecto sale de un diccionario de colores y una plantilla QSS. No hay
@@ -424,8 +460,10 @@ toque. Tres ventajas prácticas: el repositorio no lleva binarios, se adaptan
 solos al tema, y en pantallas Retina se dibujan a la resolución real sin verse
 borrosos.
 
-El icono del ejecutable se genera del mismo SVG (`build/make_icon.py`), así que
-no puede desincronizarse del que se ve dentro del programa.
+El icono del ejecutable se genera del mismo SVG (`build/make_icon.py`).
+En macOS el dibujo ocupa 824 de los 1024 píxeles de la imagen, con un margen
+transparente de 100 píxeles a cada lado. El icono de la ventana y el archivo
+ICNS comparten esta proporción.
 
 ### 12.4 El texto del lienzo lo dibuja el motor del PDF
 
@@ -479,6 +517,10 @@ unos 150 MB en una carpeta temporal **en cada arranque**, lo que añade varios
 segundos de espera cada vez que el usuario abre el programa. El script de
 Windows genera además un `.zip`, y ofrece `-OneFile` para quien prefiera el
 archivo único.
+
+En Linux se distribuye la carpeta en un `.tar.gz` que conserva los permisos de
+ejecución. En macOS se empaqueta el `.app` en un ZIP. Los tres scripts generan
+una suma SHA-256 junto al paquete.
 
 **Excluir Qt a mano.** El gancho de PySide6 incluye por defecto prácticamente
 todo el framework: QtWebEngine solo son más de 150 MB. La aplicación necesita

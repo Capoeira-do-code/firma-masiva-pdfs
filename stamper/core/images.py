@@ -169,7 +169,7 @@ def inspect_image(path: str | os.PathLike[str]) -> ImageInfo:
         with Image.open(file_path) as raw:
             width, height = raw.size
             has_alpha = raw.mode in ("RGBA", "LA", "PA") or "transparency" in raw.info
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
         raise ImageLoadError(
             f"No se ha podido leer la imagen '{file_path.name}'.",
             detail=f"{type(exc).__name__}: {exc}") from exc

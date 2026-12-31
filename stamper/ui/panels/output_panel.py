@@ -17,6 +17,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLineEdit,
                                QVBoxLayout, QWidget)
 
+from ..i18n import tr
 from ...core.models import ConflictPolicy, OutputConfig, OutputMode
 from ...core.naming import OutputNamer
 from ...core.variables import VARIABLES
@@ -32,14 +33,14 @@ class OutputPanel(Card):
     open_folder_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__("Salida", parent)
+        super().__init__(tr("Salida"), parent)
         self._config = OutputConfig()
         self._sample: Path | None = None
         self._loading = False
 
         self._mode = ChipGroup([
-            (OutputMode.CUSTOM_FOLDER, "Carpeta elegida"),
-            (OutputMode.SAME_FOLDER, "Junto al original"),
+            (OutputMode.CUSTOM_FOLDER, tr("Carpeta elegida")),
+            (OutputMode.SAME_FOLDER, tr("Junto al original")),
         ], self)
         self._mode.changed.connect(self._on_mode_changed)
         self.add(self._mode)
@@ -47,13 +48,13 @@ class OutputPanel(Card):
         folder_row = QHBoxLayout()
         folder_row.setSpacing(Space.XS)
         self._folder = QLineEdit(self)
-        self._folder.setPlaceholderText("Elige una carpeta de destino…")
+        self._folder.setPlaceholderText(tr("Elige una carpeta de destino…"))
         self._folder.setReadOnly(True)
-        self._folder.setToolTip("Carpeta donde se guardarán los PDFs sellados")
-        self._browse = IconButton("folder", "Elegir la carpeta de destino", self,
+        self._folder.setToolTip(tr("Carpeta donde se guardarán los PDFs sellados"))
+        self._browse = IconButton("folder", tr("Elegir la carpeta de destino"), self,
                                   button_size=30, size=15)
         self._browse.clicked.connect(self.folder_requested.emit)
-        self._open = IconButton("external", "Abrir la carpeta de destino", self,
+        self._open = IconButton("external", tr("Abrir la carpeta de destino"), self,
                                 button_size=30, size=15)
         self._open.clicked.connect(self.open_folder_requested.emit)
         folder_row.addWidget(self._folder, 1)
@@ -67,19 +68,19 @@ class OutputPanel(Card):
         self.add(self._folder_holder)
 
         self._subfolder = QLineEdit(self)
-        self._subfolder.setPlaceholderText("Sin subcarpeta")
+        self._subfolder.setPlaceholderText(tr("Sin subcarpeta"))
         self._subfolder.setToolTip(
-            "Subcarpeta opcional dentro del destino, por ejemplo: Firmados")
+            tr("Subcarpeta opcional dentro del destino, por ejemplo: Firmados"))
         self._subfolder.textChanged.connect(lambda _: self._emit())
-        self.add(labelled("Subcarpeta", self._subfolder))
+        self.add(labelled(tr("Subcarpeta"), self._subfolder))
 
         self._template = QLineEdit(self)
         self._template.setPlaceholderText("{filename}_firmado")
         variables = ", ".join(f"{{{spec.name}}}" for spec in VARIABLES[:8])
         self._template.setToolTip(
-            f"Plantilla del nombre. Variables disponibles: {variables}…")
+            tr("Plantilla del nombre. Variables disponibles: {0}…", variables))
         self._template.textChanged.connect(lambda _: self._emit())
-        self.add(labelled("Nombre del archivo", self._template))
+        self.add(labelled(tr("Nombre del archivo"), self._template))
 
         self._preview = Hint("")
         self._preview.setTextInteractionFlags(
@@ -88,10 +89,10 @@ class OutputPanel(Card):
 
         self._conflict = QComboBox(self)
         for policy in ConflictPolicy:
-            self._conflict.addItem(policy.label, policy)
-        self._conflict.setToolTip("Qué hacer si ya existe un archivo con ese nombre")
+            self._conflict.addItem(tr(policy.label), policy.value)
+        self._conflict.setToolTip(tr("Qué hacer si ya existe un archivo con ese nombre"))
         self._conflict.currentIndexChanged.connect(lambda _: self._emit())
-        self.add(labelled("Si el archivo ya existe", self._conflict))
+        self.add(labelled(tr("Si el archivo ya existe"), self._conflict))
 
         self._conflict_warning = Hint("")
         self._conflict_warning.setObjectName("Warning")
@@ -103,6 +104,9 @@ class OutputPanel(Card):
 
     # ------------------------------------------------------------------
     def set_config(self, config: OutputConfig) -> None:
+        # No devolver la edición del usuario al campo que la acaba de emitir.
+        if self._config == config and self._mode.value() is not None:
+            return
         self._loading = True
         try:
             self._config = config.copy()
@@ -110,7 +114,7 @@ class OutputPanel(Card):
             self._folder.setText(config.folder)
             self._subfolder.setText(config.subfolder)
             self._template.setText(config.filename_template)
-            index = self._conflict.findData(config.conflict)
+            index = self._conflict.findData(config.conflict.value)
             if index >= 0:
                 self._conflict.setCurrentIndex(index)
             self._update_visibility()
@@ -137,7 +141,7 @@ class OutputPanel(Card):
         config.folder = self._folder.text().strip()
         config.subfolder = self._subfolder.text().strip()
         config.filename_template = self._template.text().strip() or "{filename}_firmado"
-        config.conflict = self._conflict.currentData() or ConflictPolicy.SUFFIX
+        config.conflict = ConflictPolicy(self._conflict.currentData() or ConflictPolicy.SUFFIX)
         return config
 
     def _update_visibility(self) -> None:
@@ -161,8 +165,7 @@ class OutputPanel(Card):
         self._conflict_warning.setVisible(overwriting)
         if overwriting:
             self._conflict_warning.setText(
-                "Se sustituirán los resultados anteriores que tengan el mismo "
-                "nombre. Los PDFs originales nunca se sobrescriben.")
+                tr("Se sustituirán los resultados anteriores que tengan el mismo nombre. Los PDFs originales nunca se sobrescriben."))
 
         sample = self._sample or Path("documento.pdf")
         try:
@@ -171,9 +174,9 @@ class OutputPanel(Card):
             self._preview.setText("")
             return
         if config.mode is OutputMode.SAME_FOLDER and self._sample is None:
-            self._preview.setText(f"Se generará:  {destination.name}")
+            self._preview.setText(tr("Se generará:  {0}", destination.name))
         else:
-            self._preview.setText(f"Se generará:  {destination.name}\n{destination.parent}")
+            self._preview.setText(tr("Se generará:  {0}\n{1}", destination.name, destination.parent))
 
     def missing_folder(self) -> bool:
         """``True`` si hace falta una carpeta y todavía no se ha elegido."""

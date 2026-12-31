@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "firma-masiva-pdf"
-version = "1.1.0"
+version = "1.4.0"
 description = "Aplicacion de escritorio para sellar y firmar visualmente PDFs en lote"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -16,6 +16,9 @@ classifiers = [
     "Environment :: X11 Applications :: Qt",
     "Intended Audience :: End Users/Desktop",
     "Natural Language :: Spanish",
+    "Natural Language :: English",
+    "Natural Language :: Portuguese",
+    "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS :: MacOS X",
     "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3.11",
@@ -28,6 +31,7 @@ dependencies = [
     "PySide6>=6.7,<7",
     "PyMuPDF>=1.24",
     "Pillow>=10.3",
+    "certifi>=2024.7.4",
 ]
 
 [project.optional-dependencies]
@@ -39,6 +43,9 @@ firma-masiva-pdf = "stamper.app:run"
 [tool.setuptools]
 packages = ["stamper", "stamper.core", "stamper.services", "stamper.ui",
             "stamper.ui.panels"]
+
+[tool.setuptools.package-data]
+"stamper.ui" = ["locales/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

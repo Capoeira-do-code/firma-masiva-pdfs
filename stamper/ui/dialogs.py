@@ -9,14 +9,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+from PySide6.QtCore import QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMessageBox,
-                               QPlainTextEdit, QPushButton, QTableWidget,
+                               QPlainTextEdit, QPushButton, QScrollArea, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
+from .i18n import tr
 from .. import VERSION
 from ..core.batch import BatchReport
 from ..core.errors import ImageLoadError
@@ -28,7 +29,8 @@ from ..services import reveal
 from ..services.history import BatchHistory
 from ..services.log import ActivityLog
 from ..services.settings_store import SettingsStore, Theme
-from ..services.updater import UpdateCredentials, UpdateError
+from ..services.updater import RELEASES_URL
+from .signature_dialog import SignatureSourcesDialog
 from . import theme
 from .theme import Radius, Space, mono_font
 from .widgets import Card, FieldLabel, Hint, LabeledButton, SectionTitle, SliderField
@@ -91,7 +93,7 @@ class WhiteRemovalDialog(QDialog):
     def __init__(self, image_path: Path, settings: WhiteRemoval,
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Eliminar el fondo blanco")
+        self.setWindowTitle(tr("Eliminar el fondo blanco"))
         self.setModal(True)
         self._path = Path(image_path)
         self._settings = settings.copy()
@@ -102,8 +104,7 @@ class WhiteRemovalDialog(QDialog):
         layout.setSpacing(Space.MD)
 
         layout.addWidget(Hint(
-            "El archivo original no se modifica: el ajuste se aplica al estampar "
-            "y se puede desactivar en cualquier momento."))
+            tr("El archivo original no se modifica: el ajuste se aplica al estampar y se puede desactivar en cualquier momento.")))
 
         previews = QHBoxLayout()
         previews.setSpacing(Space.MD)
@@ -114,15 +115,15 @@ class WhiteRemovalDialog(QDialog):
         before_column.addWidget(self._before)
         after_column = QVBoxLayout()
         after_column.setSpacing(4)
-        after_column.addWidget(FieldLabel("Resultado"))
-        self._after = _ImagePreview("Resultado", self)
+        after_column.addWidget(FieldLabel(tr("Resultado")))
+        self._after = _ImagePreview(tr("Resultado"), self)
         after_column.addWidget(self._after)
         previews.addLayout(before_column)
         previews.addLayout(after_column)
         previews.addStretch(1)
         layout.addLayout(previews)
 
-        self._enabled_toggle = QPushButton("Eliminar el fondo blanco", self)
+        self._enabled_toggle = QPushButton(tr("Eliminar el fondo blanco"), self)
         self._enabled_toggle.setCheckable(True)
         self._enabled_toggle.setChecked(self._settings.enabled)
         self._enabled_toggle.setObjectName("Chip")
@@ -131,15 +132,14 @@ class WhiteRemovalDialog(QDialog):
         layout.addWidget(self._enabled_toggle)
 
         self._tolerance = SliderField(
-            "Tolerancia", 0, 120, self._settings.tolerance, self,
-            tooltip="Cuánto se aleja del blanco puro un píxel que aún se "
-                    "considera fondo")
+            tr("Tolerancia"), 0, 120, self._settings.tolerance, self,
+            tooltip=tr("Cuánto se aleja del blanco puro un píxel que aún se considera fondo"))
         self._tolerance.changed.connect(lambda _: self._refresh_after())
         layout.addWidget(self._tolerance)
 
         self._softness = SliderField(
-            "Suavizado del borde", 0, 60, self._settings.softness, self,
-            tooltip="Una transición suave evita el borde recortado y dentado")
+            tr("Suavizado del borde"), 0, 60, self._settings.softness, self,
+            tooltip=tr("Una transición suave evita el borde recortado y dentado"))
         self._softness.changed.connect(lambda _: self._refresh_after())
         layout.addWidget(self._softness)
 
@@ -151,8 +151,8 @@ class WhiteRemovalDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
             self)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Aplicar")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Cancelar")
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr("Aplicar"))
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(tr("Cancelar"))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -205,12 +205,11 @@ class WhiteRemovalDialog(QDialog):
 
         # Aviso cuando la tolerancia es tan alta que se come el propio trazo.
         alpha = processed.getchannel("A")
-        opaque = sum(1 for value in alpha.getdata() if value > 32)
+        opaque = sum(alpha.histogram()[33:])
         total = max(processed.width * processed.height, 1)
         if opaque / total < 0.02:
             self._warning.setText(
-                "Con esta tolerancia casi no queda nada visible. Prueba con un "
-                "valor más bajo.")
+                tr("Con esta tolerancia casi no queda nada visible. Prueba con un valor más bajo."))
             self._warning.setVisible(True)
         else:
             self._warning.setVisible(False)
@@ -226,7 +225,7 @@ class LogDialog(QDialog):
 
     def __init__(self, log: ActivityLog, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Registro de actividad")
+        self.setWindowTitle(tr("Registro de actividad"))
         self.setModal(False)
         self.resize(760, 520)
         self._log = log
@@ -248,13 +247,13 @@ class LogDialog(QDialog):
 
         buttons = QHBoxLayout()
         buttons.setSpacing(Space.SM)
-        refresh = LabeledButton("refresh", "Actualizar", self)
+        refresh = LabeledButton("refresh", tr("Actualizar"), self)
         refresh.clicked.connect(self.reload)
-        export = LabeledButton("save", "Exportar…", self)
+        export = LabeledButton("save", tr("Exportar…"), self)
         export.clicked.connect(self._export)
-        clear = LabeledButton("trash", "Vaciar", self, danger=True)
+        clear = LabeledButton("trash", tr("Vaciar"), self, danger=True)
         clear.clicked.connect(self._clear)
-        close = LabeledButton("close", "Cerrar", self)
+        close = LabeledButton("close", tr("Cerrar"), self)
         close.clicked.connect(self.accept)
         buttons.addWidget(refresh)
         buttons.addWidget(export)
@@ -272,22 +271,22 @@ class LogDialog(QDialog):
 
     def _export(self) -> None:
         target, _ = QFileDialog.getSaveFileName(
-            self, "Exportar el registro",
+            self, tr("Exportar el registro"),
             str(Path.home() / "registro-firma-masiva.txt"),
-            "Archivo de texto (*.txt)")
+            tr("Archivo de texto (*.txt)"))
         if not target:
             return
         if self._log.export(Path(target)):
-            QMessageBox.information(self, "Registro exportado",
-                                    f"Guardado en:\n{target}")
+            QMessageBox.information(self, tr("Registro exportado"),
+                                    tr("Guardado en:\n{0}", target))
         else:
-            QMessageBox.warning(self, "Registro",
-                                "No se ha podido escribir el archivo.")
+            QMessageBox.warning(self, tr("Registro"),
+                                tr("No se ha podido escribir el archivo."))
 
     def _clear(self) -> None:
         answer = QMessageBox.question(
-            self, "Vaciar el registro",
-            "Se borrará todo el historial de actividad registrado.",
+            self, tr("Vaciar el registro"),
+            tr("Se borrará todo el historial de actividad registrado."),
             QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Yes,
             QMessageBox.StandardButton.Cancel)
         if answer == QMessageBox.StandardButton.Yes:
@@ -302,24 +301,23 @@ class ErrorsDialog(QDialog):
 
     def __init__(self, report: BatchReport, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Documentos con incidencias")
+        self.setWindowTitle(tr("Documentos con incidencias"))
         self.resize(780, 440)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(Space.LG, Space.LG, Space.LG, Space.LG)
         layout.setSpacing(Space.SM)
 
-        rows = [(r, "Error") for r in report.failed]
-        rows += [(r, "Omitido") for r in report.skipped]
-        rows += [(r, "Aviso") for r in report.with_warnings
+        rows = [(r, tr("Error")) for r in report.failed]
+        rows += [(r, tr("Omitido")) for r in report.skipped]
+        rows += [(r, tr("Aviso")) for r in report.with_warnings
                  if r not in report.failed and r not in report.skipped]
 
         layout.addWidget(Hint(
-            f"{len(rows)} de {report.total} documentos necesitan atención. "
-            "El resto se ha generado correctamente."))
+            tr("{0} de {1} documentos necesitan atención. El resto se ha generado correctamente.", len(rows), report.total)))
 
         self._table = QTableWidget(len(rows), 3, self)
-        self._table.setHorizontalHeaderLabels(["Documento", "Tipo", "Detalle"])
+        self._table.setHorizontalHeaderLabels([tr("Documento"), tr("Tipo"), tr("Detalle")])
         self._table.verticalHeader().setVisible(False)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -338,9 +336,9 @@ class ErrorsDialog(QDialog):
         layout.addWidget(self._table, 1)
 
         buttons = QHBoxLayout()
-        copy = LabeledButton("copy", "Copiar el detalle", self)
+        copy = LabeledButton("copy", tr("Copiar el detalle"), self)
         copy.clicked.connect(lambda: self._copy(rows))
-        close = LabeledButton("close", "Cerrar", self)
+        close = LabeledButton("close", tr("Cerrar"), self)
         close.clicked.connect(self.accept)
         buttons.addWidget(copy)
         buttons.addStretch(1)
@@ -365,7 +363,7 @@ class HistoryDialog(QDialog):
 
     def __init__(self, history: BatchHistory, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Lotes recientes")
+        self.setWindowTitle(tr("Lotes recientes"))
         self.resize(560, 420)
         self._history = history
 
@@ -373,19 +371,18 @@ class HistoryDialog(QDialog):
         layout.setContentsMargins(Space.LG, Space.LG, Space.LG, Space.LG)
         layout.setSpacing(Space.SM)
         layout.addWidget(Hint(
-            "Se guarda solo el resumen del proceso y la carpeta de destino. "
-            "Los documentos no se copian dentro de la aplicación."))
+            tr("Se guarda solo el resumen del proceso y la carpeta de destino. Los documentos no se copian dentro de la aplicación.")))
 
         self._list = QListWidget(self)
         self._list.itemDoubleClicked.connect(self._open_selected)
         layout.addWidget(self._list, 1)
 
         buttons = QHBoxLayout()
-        open_button = LabeledButton("folder", "Abrir la carpeta", self)
+        open_button = LabeledButton("folder", tr("Abrir la carpeta"), self)
         open_button.clicked.connect(self._open_selected)
-        clear = LabeledButton("trash", "Vaciar el historial", self, danger=True)
+        clear = LabeledButton("trash", tr("Vaciar el historial"), self, danger=True)
         clear.clicked.connect(self._clear)
-        close = LabeledButton("close", "Cerrar", self)
+        close = LabeledButton("close", tr("Cerrar"), self)
         close.clicked.connect(self.accept)
         buttons.addWidget(open_button)
         buttons.addWidget(clear)
@@ -399,7 +396,7 @@ class HistoryDialog(QDialog):
         self._list.clear()
         entries = self._history.entries
         if not entries:
-            item = QListWidgetItem("Todavía no has procesado ningún lote.")
+            item = QListWidgetItem(tr("Todavía no has procesado ningún lote."))
             item.setFlags(Qt.ItemFlag.NoItemFlags)
             self._list.addItem(item)
             return
@@ -407,7 +404,7 @@ class HistoryDialog(QDialog):
             item = QListWidgetItem(f"{entry.date_label()}\n{entry.describe()}")
             item.setData(Qt.ItemDataRole.UserRole, entry.output_folder)
             if not entry.folder_exists():
-                item.setToolTip("La carpeta de destino ya no existe.")
+                item.setToolTip(tr("La carpeta de destino ya no existe."))
             self._list.addItem(item)
 
     def _open_selected(self) -> None:
@@ -418,12 +415,12 @@ class HistoryDialog(QDialog):
         if folder and Path(folder).is_dir():
             reveal.open_folder(Path(folder))
         else:
-            QMessageBox.information(self, "Carpeta no disponible",
-                                    "Esa carpeta ya no existe.")
+            QMessageBox.information(self, tr("Carpeta no disponible"),
+                                    tr("Esa carpeta ya no existe."))
 
     def _clear(self) -> None:
         answer = QMessageBox.question(
-            self, "Vaciar el historial", "Se borrará la lista de lotes recientes.",
+            self, tr("Vaciar el historial"), tr("Se borrará la lista de lotes recientes."),
             QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Yes,
             QMessageBox.StandardButton.Cancel)
         if answer == QMessageBox.StandardButton.Yes:
@@ -439,52 +436,71 @@ class SettingsDialog(QDialog):
     show_log_requested = Signal()
     show_history_requested = Signal()
     check_updates_requested = Signal()
+    import_signatures_requested = Signal()
 
     def __init__(self, settings: SettingsStore, log: ActivityLog,
-                 parent: QWidget | None = None, *,
-                 credentials: UpdateCredentials | None = None) -> None:
+                 parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Configuración")
+        self.setWindowTitle(tr("Configuración"))
         self.setModal(True)
-        self.resize(500, 0)
+        self.resize(570, min(740, self.screen().availableGeometry().height() - 64))
         self._settings = settings
-        self._credentials = credentials or UpdateCredentials()
 
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        outer.addWidget(scroll)
+        contents = QWidget()
+        scroll.setWidget(contents)
+        layout = QVBoxLayout(contents)
         layout.setContentsMargins(Space.LG, Space.LG, Space.LG, Space.LG)
         layout.setSpacing(Space.MD)
 
         # --- apariencia ------------------------------------------------
-        appearance = Card("Apariencia")
+        appearance = Card(tr("Apariencia"))
         form = QFormLayout()
         form.setSpacing(Space.SM)
         self._theme = QComboBox(appearance)
         for value in Theme.ALL:
-            self._theme.addItem(Theme.LABELS[value], value)
+            self._theme.addItem(tr(Theme.LABELS[value]), value)
         index = self._theme.findData(settings.theme)
         if index >= 0:
             self._theme.setCurrentIndex(index)
         self._theme.currentIndexChanged.connect(
             lambda _: self.theme_changed.emit(self._theme.currentData()))
-        form.addRow("Tema", self._theme)
+        form.addRow(tr("Tema"), self._theme)
 
         self._unit = QComboBox(appearance)
-        labels = {Unit.MM: "Milímetros", Unit.CM: "Centimetros",
-                  Unit.INCH: "Pulgadas", Unit.PT: "Puntos PDF"}
+        labels = {Unit.MM: tr("Milímetros"), Unit.CM: tr("Centímetros"),
+                  Unit.INCH: tr("Pulgadas"), Unit.PT: tr("Puntos PDF")}
         for unit in Unit:
-            self._unit.addItem(labels[unit], unit)
-        index = self._unit.findData(settings.unit)
+            self._unit.addItem(labels[unit], unit.value)
+        index = self._unit.findData(settings.unit.value)
         if index >= 0:
             self._unit.setCurrentIndex(index)
         self._unit.currentIndexChanged.connect(
-            lambda _: self.unit_changed.emit(self._unit.currentData()))
-        form.addRow("Unidades", self._unit)
+            lambda _: self.unit_changed.emit(Unit(self._unit.currentData())))
+        form.addRow(tr("Unidades"), self._unit)
         appearance.add_layout(form)
         layout.addWidget(appearance)
 
+        signatures = Card(tr("Firmas y sellos"))
+        signatures.add(Hint(tr(
+            "Configura las aplicaciones y carpetas que se revisarán al importar firmas.")))
+        row = QHBoxLayout()
+        self.sources = LabeledButton("settings", tr("Configurar orígenes…"))
+        self.sources.clicked.connect(self._configure_sources)
+        self.import_signatures = LabeledButton("arrow-down", tr("Importar firmas…"))
+        self.import_signatures.clicked.connect(self._open_import)
+        row.addWidget(self.sources)
+        row.addWidget(self.import_signatures)
+        row.addStretch()
+        signatures.add_layout(row)
+        layout.addWidget(signatures)
+
         # --- edición ---------------------------------------------------
-        editing = Card("Edición")
-        self._guides = QPushButton("Mostrar guías inteligentes", editing)
+        editing = Card(tr("Edición"))
+        self._guides = QPushButton(tr("Mostrar guías inteligentes"), editing)
         self._guides.setCheckable(True)
         self._guides.setObjectName("Chip")
         self._guides.setChecked(settings.show_guides)
@@ -492,36 +508,32 @@ class SettingsDialog(QDialog):
         self._guides.toggled.connect(lambda v: setattr(settings, "show_guides", v))
         editing.add(self._guides)
 
-        self._snap = QPushButton("Enganchar a las guías", editing)
+        self._snap = QPushButton(tr("Enganchar a las guías"), editing)
         self._snap.setCheckable(True)
         self._snap.setObjectName("Chip")
         self._snap.setChecked(settings.snap_to_guides)
         self._snap.setCursor(Qt.CursorShape.PointingHandCursor)
         self._snap.toggled.connect(lambda v: setattr(settings, "snap_to_guides", v))
         editing.add(self._snap)
-        editing.add(Hint("Mantén Alt pulsada mientras arrastras para desactivar "
-                         "el enganche puntualmente."))
+        editing.add(Hint(tr("Mantén Alt pulsada mientras arrastras para desactivar el enganche puntualmente.")))
         layout.addWidget(editing)
 
         # --- calidad ---------------------------------------------------
-        quality = Card("Calidad del sello")
-        self._dpi = SliderField("Resolución máxima de la imagen", 150, 1200,
-                                int(settings.max_stamp_dpi), quality, suffix=" ppp",
-                                tooltip="Por encima de 600 ppp no hay diferencia "
-                                        "visible y los archivos crecen sin motivo")
+        quality = Card(tr("Calidad del sello"))
+        self._dpi = SliderField(tr("Resolución máxima de la imagen"), 150, 1200,
+                                int(settings.max_stamp_dpi), quality, suffix=tr(" ppp"),
+                                tooltip=tr("Por encima de 600 ppp no hay diferencia visible y los archivos crecen sin motivo"))
         self._dpi.changed.connect(
             lambda value: setattr(settings, "max_stamp_dpi", float(value)))
         quality.add(self._dpi)
         quality.add(Hint(
-            "Las páginas del PDF nunca se convierten en imagen: el sello se añade "
-            "encima como elemento gráfico, así que el texto y los vectores del "
-            "documento se conservan intactos."))
+            tr("Las páginas del PDF nunca se convierten en imagen: el sello se añade encima como elemento gráfico, así que el texto y los vectores del documento se conservan intactos.")))
         layout.addWidget(quality)
 
         # --- actualizaciones -----------------------------------------
-        updates = Card("Actualizaciones")
+        updates = Card(tr("Actualizaciones"))
         self._auto_updates = QPushButton(
-            "Buscar e instalar actualizaciones al iniciar", updates)
+            tr("Buscar e instalar actualizaciones al iniciar"), updates)
         self._auto_updates.setCheckable(True)
         self._auto_updates.setObjectName("Chip")
         self._auto_updates.setChecked(settings.auto_updates)
@@ -530,50 +542,32 @@ class SettingsDialog(QDialog):
             lambda value: setattr(settings, "auto_updates", value))
         updates.add(self._auto_updates)
 
-        token_row = QHBoxLayout()
-        token_row.setSpacing(Space.XS)
-        self._update_token = QLineEdit(updates)
-        self._update_token.setEchoMode(QLineEdit.EchoMode.Password)
-        self._update_token.setPlaceholderText(
-            "Token fine-grained de GitHub (Contents: Read-only)")
-        self._update_token.setToolTip(
-            "El token se guarda en el Llavero de macOS, nunca en ajustes.json")
-        self._update_token.returnPressed.connect(self._save_update_token)
-        save_token = LabeledButton("save", "Guardar en el Llavero", updates)
-        save_token.clicked.connect(self._save_update_token)
-        remove_token = LabeledButton("trash", "Quitar", updates, danger=True)
-        remove_token.clicked.connect(self._remove_update_token)
-        token_row.addWidget(self._update_token, 1)
-        token_row.addWidget(save_token)
-        token_row.addWidget(remove_token)
-        updates.add_layout(token_row)
-
         actions = QHBoxLayout()
         actions.setSpacing(Space.XS)
-        check = LabeledButton("refresh", "Comprobar ahora", updates)
-        check.clicked.connect(self._check_updates)
-        actions.addWidget(check)
+        self.check_updates = LabeledButton("refresh", tr("Comprobar ahora"), updates)
+        self.check_updates.clicked.connect(self._check_updates)
+        actions.addWidget(self.check_updates)
+        releases = LabeledButton("", "GitHub Releases", updates)
+        releases.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(RELEASES_URL)))
+        actions.addWidget(releases)
         actions.addStretch(1)
-        actions.addWidget(Hint(f"Versión instalada: {VERSION}"))
         updates.add_layout(actions)
-        self._update_status = Hint("")
-        updates.add(self._update_status)
-        self._refresh_update_status()
+        updates.add(Hint(tr("Versión instalada: {0}", VERSION)))
         layout.addWidget(updates)
 
         # --- datos -----------------------------------------------------
-        data = Card("Datos y registro")
-        log_button = LabeledButton("list", "Ver el registro de actividad", data)
+        data = Card(tr("Datos y registro"))
+        log_button = LabeledButton("list", tr("Ver el registro de actividad"), data)
         log_button.clicked.connect(self.show_log_requested.emit)
-        history_button = LabeledButton("clock", "Lotes recientes", data)
+        history_button = LabeledButton("clock", tr("Lotes recientes"), data)
         history_button.clicked.connect(self.show_history_requested.emit)
-        folder_button = LabeledButton("folder", "Abrir la carpeta de datos", data)
+        folder_button = LabeledButton("folder", tr("Abrir la carpeta de datos"), data)
         folder_button.clicked.connect(
             lambda: reveal.open_folder(app_paths.config_dir()))
         data.add(log_button)
         data.add(history_button)
         data.add(folder_button)
-        locations = "\n".join(f"{name}: {path}"
+        locations = "\n".join(f"{tr(name)}: {path}"
                               for name, path in app_paths.describe_locations().items())
         hint = Hint(locations)
         hint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -581,55 +575,24 @@ class SettingsDialog(QDialog):
         layout.addWidget(data)
 
         privacy = Hint(
-            "Los PDFs siempre se procesan en local y nunca se envían. La única "
-            "conexión opcional es con GitHub para comprobar actualizaciones.")
+            tr("Los PDFs siempre se procesan en local y nunca se envían. La única conexión opcional es con GitHub para comprobar actualizaciones."))
         privacy.setObjectName("Success")
         layout.addWidget(privacy)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
-        buttons.button(QDialogButtonBox.StandardButton.Close).setText("Cerrar")
+        buttons.button(QDialogButtonBox.StandardButton.Close).setText(tr("Cerrar"))
         buttons.rejected.connect(self.accept)
         buttons.accepted.connect(self.accept)
-        layout.addWidget(buttons)
+        outer.addWidget(buttons)
 
-    def _refresh_update_status(self, message: str = "") -> None:
-        if message:
-            self._update_status.setText(message)
-            return
-        if not self._credentials.available:
-            self._update_status.setText(
-                "El almacenamiento seguro del token no está disponible.")
-        elif self._credentials.has_token():
-            self._update_status.setText(
-                "Token guardado de forma segura en el Llavero de macOS.")
-        else:
-            self._update_status.setText(
-                "Falta el token para acceder a las Releases del repositorio privado.")
+    def _configure_sources(self) -> None:
+        dialog = SignatureSourcesDialog(self._settings, self)
+        dialog.exec()
+        dialog.deleteLater()
 
-    def _save_update_token(self) -> None:
-        token = self._update_token.text().strip()
-        if not token:
-            self._refresh_update_status("Escribe un token antes de guardarlo.")
-            return
-        try:
-            self._credentials.save(token)
-        except UpdateError as exc:
-            self._refresh_update_status(str(exc))
-            return
-        self._update_token.clear()
-        self._refresh_update_status(
-            "Token guardado en el Llavero. Ya puedes comprobar la actualización.")
-
-    def _remove_update_token(self) -> None:
-        try:
-            removed = self._credentials.delete()
-        except UpdateError as exc:
-            self._refresh_update_status(str(exc))
-            return
-        self._update_token.clear()
-        self._refresh_update_status(
-            "Token eliminado del Llavero."
-            if removed else "No había ningún token guardado.")
+    def _open_import(self) -> None:
+        self.accept()
+        self.import_signatures_requested.emit()
 
     def _check_updates(self) -> None:
         self.accept()
@@ -648,30 +611,29 @@ class TemplateManagerDialog(QDialog):
     def __init__(self, names: list[str], current: str = "",
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Plantillas")
+        self.setWindowTitle(tr("Plantillas"))
         self.resize(460, 440)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(Space.LG, Space.LG, Space.LG, Space.LG)
         layout.setSpacing(Space.MD)
 
-        layout.addWidget(SectionTitle("Guardar la configuración actual"))
+        layout.addWidget(SectionTitle(tr("Guardar la configuración actual")))
         save_row = QHBoxLayout()
         save_row.setSpacing(Space.XS)
         self._name = QLineEdit(self)
-        self._name.setPlaceholderText("Nombre de la plantilla")
+        self._name.setPlaceholderText(tr("Nombre de la plantilla"))
         self._name.setText(current)
         self._name.returnPressed.connect(self._on_save)
-        save_button = LabeledButton("save", "Guardar", self, primary=True)
+        save_button = LabeledButton("save", tr("Guardar"), self, primary=True)
         save_button.clicked.connect(self._on_save)
         save_row.addWidget(self._name, 1)
         save_row.addWidget(save_button)
         layout.addLayout(save_row)
         layout.addWidget(Hint(
-            "Una plantilla guarda los elementos, su posición, las páginas y la "
-            "configuración de salida."))
+            tr("Una plantilla guarda los elementos, su posición, las páginas y la configuración de salida.")))
 
-        layout.addWidget(SectionTitle("Plantillas guardadas"))
+        layout.addWidget(SectionTitle(tr("Plantillas guardadas")))
         self._list = QListWidget(self)
         self._list.addItems(names)
         self._list.itemDoubleClicked.connect(
@@ -682,13 +644,13 @@ class TemplateManagerDialog(QDialog):
 
         actions = QHBoxLayout()
         actions.setSpacing(Space.XS)
-        load = LabeledButton("template", "Cargar", self)
+        load = LabeledButton("template", tr("Cargar"), self)
         load.clicked.connect(self._on_load)
-        export = LabeledButton("external", "Exportar…", self)
+        export = LabeledButton("external", tr("Exportar…"), self)
         export.clicked.connect(self._on_export)
-        import_button = LabeledButton("plus", "Importar…", self)
+        import_button = LabeledButton("plus", tr("Importar…"), self)
         import_button.clicked.connect(self._on_import)
-        delete = LabeledButton("trash", "Eliminar", self, danger=True)
+        delete = LabeledButton("trash", tr("Eliminar"), self, danger=True)
         delete.clicked.connect(self._on_delete)
         actions.addWidget(load)
         actions.addWidget(export)
@@ -698,7 +660,7 @@ class TemplateManagerDialog(QDialog):
         layout.addLayout(actions)
 
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
-        close.button(QDialogButtonBox.StandardButton.Close).setText("Cerrar")
+        close.button(QDialogButtonBox.StandardButton.Close).setText(tr("Cerrar"))
         close.rejected.connect(self.accept)
         layout.addWidget(close)
 
@@ -721,7 +683,7 @@ class TemplateManagerDialog(QDialog):
         if not name:
             return
         answer = QMessageBox.question(
-            self, "Eliminar plantilla", f"Se eliminará la plantilla '{name}'.",
+            self, tr("Eliminar plantilla"), tr("Se eliminará la plantilla '{0}'.", name),
             QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Yes,
             QMessageBox.StandardButton.Cancel)
         if answer == QMessageBox.StandardButton.Yes:
@@ -732,14 +694,14 @@ class TemplateManagerDialog(QDialog):
         if not name:
             return
         target, _ = QFileDialog.getSaveFileName(
-            self, "Exportar la plantilla", str(Path.home() / f"{name}.json"),
-            "Plantilla (*.json)")
+            self, tr("Exportar la plantilla"), str(Path.home() / f"{name}.json"),
+            tr("Plantilla (*.json)"))
         if target:
             self.export_requested.emit(name, Path(target))
 
     def _on_import(self) -> None:
         source, _ = QFileDialog.getOpenFileName(
-            self, "Importar una plantilla", str(Path.home()), "Plantilla (*.json)")
+            self, tr("Importar una plantilla"), str(Path.home()), tr("Plantilla (*.json)"))
         if source:
             self.import_requested.emit(Path(source))
 

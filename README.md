@@ -2,13 +2,15 @@
 
 Aplicación de escritorio para **sellar o firmar visualmente cientos de PDFs de
 una vez**. Colocas la firma una sola vez sobre un documento, compruebas cómo
-queda y pulsas procesar.
+queda y pulsas **Firmar y exportar**.
 
 Los PDFs se procesan **en local** y no se suben a ningún sitio. La conexión con
 GitHub se usa únicamente para las actualizaciones automáticas opcionales.
 
-- Windows 10/11 · macOS (Intel y Apple Silicon)
-- Interfaz nativa (PySide6/Qt), no es una web dentro de una ventana
+- Windows 10/11 · macOS · Linux
+- Interfaz nativa de escritorio con PySide6 y Qt
+- 50 idiomas y variantes, con un tutorial de siete temas (F1)
+- Importación de firmas de otras aplicaciones y carpetas configurables
 - **Los originales nunca se sobrescriben**
 
 > Cuando aquí se habla de «firma» se refiere a insertar una imagen (PNG, JPG…)
@@ -23,6 +25,7 @@ GitHub se usa únicamente para las actualizaciones automáticas opcionales.
 - [Qué hace](#qué-hace)
 - [Instalación](#instalación)
 - [Cómo se usa](#cómo-se-usa)
+- [Importar firmas de otras aplicaciones](#importar-firmas-de-otras-aplicaciones)
 - [Atajos de teclado](#atajos-de-teclado)
 - [Cómo se garantiza que el sello cae donde tú lo pones](#cómo-se-garantiza-que-el-sello-cae-donde-tú-lo-pones)
 - [Qué se conserva del PDF original](#qué-se-conserva-del-pdf-original)
@@ -115,7 +118,8 @@ GitHub se usa únicamente para las actualizaciones automáticas opcionales.
   pulsar en lugar de dejarte el botón apagado
 - Panel de progreso con porcentaje, archivo actual, contadores, tiempo
   transcurrido y estimación de lo que falta
-- La interfaz no se congela: el trabajo va en hilos aparte
+- La búsqueda de archivos, la lectura de PDF, las vistas previas y la
+  exportación se ejecutan en segundo plano
 - Cancelar se detiene **después** del documento en curso, sin dejar archivos a
   medias
 - Un documento con error no interrumpe el lote
@@ -131,8 +135,7 @@ GitHub se usa únicamente para las actualizaciones automáticas opcionales.
 - Modo claro, oscuro o seguir el sistema
 - Registro de actividad consultable y exportable
 - Historial de lotes recientes (solo el resumen, nunca copias de documentos)
-- Actualización automática y verificada desde las Releases privadas de GitHub
-  (macOS; token guardado en el Llavero)
+- Actualizaciones automáticas desde GitHub para macOS, Windows y Linux
 
 ---
 
@@ -140,14 +143,24 @@ GitHub se usa únicamente para las actualizaciones automáticas opcionales.
 
 ### Desde el ejecutable
 
-Descarga el `.exe` (Windows) o el `.app` (macOS) y ábrelo. No necesitas Python.
+Descarga la [última versión estable](https://github.com/Capoeira-do-code/firma-masiva-pdfs/releases/latest) para tu sistema y arquitectura. Todos los paquetes incluyen Python.
+
+- **Windows x64**. Extrae el ZIP completo y abre `FirmaMasivaPDF.exe` dentro
+  de la carpeta `FirmaMasivaPDF`. Mantén juntos los archivos de la carpeta.
+- **macOS**. Descomprime el ZIP y abre `Firma Masiva PDF.app`. La variante
+  `arm64` corresponde a los Mac con Apple Silicon.
+- **Linux x86_64**. Extrae el archivo `.tar.gz` y ejecuta `./FirmaMasivaPDF`
+  desde la carpeta extraída. Usa un entorno gráfico compatible con Qt 6,
+  como Ubuntu 22.04 o posterior. Si Qt indica que falta el complemento
+  `xcb`, comprueba que estén instalados `libxcb-cursor0`, `libxkbcommon-x11-0`,
+  `libegl1` y `libgl1`.
 
 ### Desde el código
 
-Requiere Python 3.11 o superior (probado con 3.13).
+Requiere Python 3.11 o superior. Para generar los paquetes se usa Python 3.12.
 
 ```bash
-git clone https://github.com/<usuario>/firma-masiva-pdfs.git
+git clone https://github.com/Capoeira-do-code/firma-masiva-pdfs.git
 cd firma-masiva-pdfs
 
 python -m venv .venv
@@ -170,18 +183,36 @@ python main.py contrato1.pdf contrato2.pdf
 
 ## Cómo se usa
 
+Abre **Tutorial** en la barra superior o pulsa **F1**. Puedes mantener la guía
+abierta mientras practicas. Los siete temas explican cómo añadir documentos,
+colocar o importar firmas, insertar texto o fechas, elegir la página y la posición,
+guardar una plantilla y revisar el resultado antes de exportar.
+
+**Idioma** abre un buscador en la barra superior. Escribe el nombre en español,
+en inglés o en el propio idioma, o busca por código. Hay 50 opciones, entre
+ellas catalán, euskera, gallego, portugués de Brasil y de Portugal, y chino
+simplificado y tradicional. Para árabe, hebreo, persa y urdu, los paneles se
+leen de derecha a izquierda y se mantienen las coordenadas del PDF.
+
+La aplicación recuerda el idioma. Puedes cambiarlo sin reiniciar ni perder
+el lote, las capas o el historial de deshacer. Los 47 idiomas añadidos a
+español, inglés y portugués se identifican con **Traducción automática**.
+Puede haber expresiones imprecisas o mensajes técnicos en inglés o español.
+Las traducciones están incluidas en la app y funcionan sin conexión. El cambio
+solo afecta a la interfaz. Tus PDF, plantillas y textos mantienen su contenido.
+
 1. **Añade documentos.** Arrastra PDFs o una carpeta sobre la ventana, o usa
-   los botones *PDFs* y *Carpeta*.
+   los botones *Elegir PDFs* y *Carpeta*.
 2. **Añade tu firma.** Pulsa *Firma o sello* en el panel de la derecha, o
    arrastra la imagen sobre la ventana, o pégala con `Ctrl/Cmd+V`. Queda
    guardada en la biblioteca para la próxima vez.
 3. **Colócala.** Arrástrala sobre el documento y ajusta el tamaño desde las
    esquinas. Las guías rosas te avisan cuando está centrada o alineada.
    En el inspector puedes escribir las medidas exactas en milímetros.
-4. **Elige la página** con clic derecho sobre el sello en el visor: primera,
-   última, la visible o un número concreto.
-   Recuerda que un elemento va en una sola página; si necesitas la firma en dos
-   sitios, añade un segundo elemento.
+4. **Elige la página.** Selecciona la capa y abre *Página* en el panel derecho.
+   Elige la primera página, la última o una concreta. También puedes hacer clic
+   derecho sobre el sello para asignarlo a la página visible. Para repetirlo en
+   otra página, duplica la capa.
 5. **Elige el patrón de nombre** en la tarjeta *Salida*. Justo debajo verás un
    ejemplo del nombre que se va a generar. La carpeta puedes elegirla ahí o
    dejar que te la pregunte al firmar.
@@ -191,6 +222,61 @@ python main.py contrato1.pdf contrato2.pdf
    exacto, activa *Vista previa final*.
 7. **Firma y exporta.** El botón indica cuántos documentos va a tratar.
 8. **Guarda la plantilla** con `Ctrl/Cmd+S` para no repetir nada mañana.
+
+### Importar firmas de otras aplicaciones
+
+1. Pulsa **Sellos y firmas → Importar firmas…**. También puedes abrirlo desde
+   **Configuración → Firmas y sellos**. La búsqueda comienza al abrir el importador.
+2. En **Orígenes**, marca las aplicaciones que quieras consultar o añade las
+   carpetas donde guardes tus firmas. Pulsa **Guardar** para repetir la búsqueda.
+   La aplicación recuerda la selección para la próxima vez. Quitar una carpeta
+   de esta lista conserva sus archivos. Se revisa solo el primer nivel de cada
+   carpeta personalizada.
+3. Revisa las miniaturas y marca las que quieras conservar. Con **Elegir
+   archivos…** o **Elegir carpeta…** puedes abrir una copia de seguridad sin
+   guardarla en Orígenes. Tanto la selección manual como las carpetas
+   personalizadas funcionan en macOS, Windows y Linux.
+4. Pulsa **Importar**. Cada firma se guarda en la biblioteca como una copia
+   PNG. Las que ya tenías aparecen desactivadas. Haz doble clic en una
+   miniatura de la biblioteca para colocarla en el documento.
+
+**Si la firma no aparece**, pulsa **Crear hoja en blanco…**. Abre esa hoja en
+la app donde tengas la firma, por ejemplo [Acrobat](https://helpx.adobe.com/reader/desktop/sign-pdfs.html),
+Vista Previa, [PDF Expert](https://pdfexpert.com/how-to-electronic-signature)
+o DocuSign. Si la app permite guardar el resultado como PDF, coloca solo la
+firma en la hoja, guarda el PDF y pulsa **Leer hoja firmada**. Si la guardaste
+con otro nombre, usa **Elegir archivos…**.
+
+Usa una hoja con una sola firma. Se recorta el margen blanco de la página
+completa, de modo que cualquier texto o dibujo adicional también se incluirá.
+La hoja firmada permanece en la carpeta que elegiste. Puedes eliminarla una
+vez comprobada la copia en la biblioteca.
+
+**Qué se busca en el equipo**
+
+- Foxit PhantomPDF, PDF Editor y Reader. Se revisan los PDF e imágenes de
+  `InstaSign`, `InstaSign/UserSign` y `Stamps/UserStamps`, incluidas las variantes Classic y Continuous.
+  Consulta las rutas de [Foxit en Windows](https://kb.foxit.com/s/articles/360040658191-How-do-I-import-my-PDF-Sign-signature-that-was-created-in-Foxit-PDF-Reader-to-Foxit-PDF-Editor)
+  y [Foxit en macOS](https://support.fuxinsoft.cn/?p=101).
+- Adobe Acrobat y Reader. Se leen las páginas de
+  [`Security/appearances.acrodata`](https://www.adobe.com/devnet-docs/acrobatetk/tools/DigSigDC/appearances.html)
+  y el archivo `acrobat_fss_signature_initials` si contiene una imagen o PDF
+  legible. También se busca en [Stamps](https://helpx.adobe.com/acrobat/desktop/share-and-review-documents/use-stamps/automate-date-time.html).
+- Nitro PDF Pro y PDFpen. Se comprueban las carpetas de
+  [sellos de Windows](https://community.gonitro.com/topic/3170-quicksign-doesnt-show-up-in-other-pdf-readers/)
+  y las [bibliotecas de macOS](https://www.gonitro.com/user-guide/mac/article/library).
+- [PDF-XChange Editor y Viewer](https://www.pdf-xchange.com/knowledgebase/175-How-do-I-copy-a-custom-Stamps-Palette-for-other-users-to-use)
+  en Windows. También se comprueban las rutas antiguas de Tracker Software.
+
+El importador lee imágenes y páginas PDF visibles. La disponibilidad depende
+de la versión de cada aplicación y del formato que utilice. Se excluyen
+certificados, claves, formatos privados y ficheros protegidos. Para firmas
+guardadas en la nube puedes usar la hoja en blanco.
+
+La búsqueda se limita al usuario actual. Los puntos de partida son
+`%APPDATA%` en Windows y `~/Library/Application Support` en macOS. El importador
+también comprueba las carpetas de soporte de las aplicaciones en sus
+contenedores de macOS. Todo el proceso es local.
 
 ### Los dos sistemas de coordenadas
 
@@ -208,6 +294,7 @@ actual.
 
 | Atajo | Acción |
 |---|---|
+| `F1` | Abrir el tutorial |
 | `Ctrl/Cmd + O` | Añadir PDFs |
 | `Ctrl/Cmd + Shift + O` | Añadir una carpeta |
 | `Ctrl/Cmd + S` | Plantillas (guardar la configuración actual) |
@@ -335,6 +422,10 @@ registro de Windows.
 | Plantillas | `…\FirmaMasivaPDF\plantillas` | `…/FirmaMasivaPDF/plantillas` |
 | Registro | `…\FirmaMasivaPDF\registro` | `~/Library/Logs/FirmaMasivaPDF` |
 
+En **Linux**, los ajustes, las plantillas y el registro se guardan bajo
+`~/.config/FirmaMasivaPDF` y los sellos en `~/.local/share/FirmaMasivaPDF/sellos`.
+Se respetan las variables `XDG_CONFIG_HOME` y `XDG_DATA_HOME`.
+
 Las rutas exactas se muestran en *Configuración*, con un botón para abrir la
 carpeta. Para una instalación portable, define la variable de entorno
 `FIRMA_MASIVA_HOME` y todo se guardará ahí.
@@ -343,14 +434,18 @@ carpeta. Para una instalación portable, define la variable de entorno
 
 ## Actualizaciones automáticas
 
-En macOS la aplicación puede buscar una versión nueva al arrancar, descargarla
-sin bloquear la interfaz, verificarla e instalarla al reiniciar. Como este
-repositorio es privado, el acceso se configura una sola vez desde
-*Configuración > Actualizaciones* y el token queda en el Llavero de macOS, no en
-el archivo de ajustes ni dentro del ejecutable.
+Abre **Configuración → Actualizaciones** para consultar la versión instalada,
+comprobar si hay una nueva o desactivar las comprobaciones al iniciar. Las
+descargas desde [GitHub Releases](https://github.com/Capoeira-do-code/firma-masiva-pdfs/releases/latest)
+funcionan sin cuenta ni token. La aplicación verifica la descarga en segundo
+plano y espera al cierre si tienes trabajo abierto.
 
-La guía para crear el token de solo lectura y publicar una release compatible
-está en [ACTUALIZACIONES.md](ACTUALIZACIONES.md).
+Conserva el nombre y la carpeta completa de la app en una ubicación donde
+tengas permisos de escritura. Si ya tenías una versión que pedía un token o
+una compilación anterior a 1.4.0, instala la nueva versión manualmente una vez.
+
+Consulta la [guía de actualización y recuperación](ACTUALIZACIONES.md) para
+ver qué se comprueba y cómo publicar una nueva versión.
 
 ---
 
@@ -360,7 +455,8 @@ está en [ACTUALIZACIONES.md](ACTUALIZACIONES.md).
 firma-masiva-pdfs/
 ├── main.py                     punto de entrada
 ├── stamper/
-│   ├── app.py                  arranque de Qt: escalado, tema, icono
+│   ├── app.py                  arranque de Qt, escalado, tema e icono
+│   ├── languages.py            idiomas admitidos y nombres de búsqueda
 │   ├── core/                   lógica pura, SIN Qt ni interfaz
 │   │   ├── units.py            mm/cm/pulgadas <-> puntos PDF
 │   │   ├── geometry.py         Rect y PageGeometry; los dos espacios de coordenadas
@@ -377,12 +473,20 @@ firma-masiva-pdfs/
 │   │   ├── paths.py            carpetas del sistema operativo
 │   │   ├── settings_store.py   ajustes en JSON
 │   │   ├── stamp_library.py    biblioteca de sellos
+│   │   ├── signature_import.py orígenes locales y conversión a PNG
 │   │   ├── template_manager.py plantillas (un archivo por plantilla)
 │   │   ├── history.py          lotes recientes
 │   │   ├── log.py              registro de actividad
-│   │   ├── updater.py          GitHub Releases, Llavero y reemplazo seguro
+│   │   ├── updater.py          GitHub Releases, descarga y verificación
+│   │   ├── portable_update.py  reemplazo en Windows y Linux
 │   │   └── reveal.py           abrir archivos y carpetas del sistema
 │   └── ui/                     PySide6
+│       ├── i18n.py             idioma activo y formato de los mensajes
+│       ├── translations.py     textos en español, inglés y portugués
+│       ├── locales/            catálogos JSON de los demás idiomas
+│       ├── language_dialog.py  selector de idioma con búsqueda
+│       ├── tutorial.py         guía por tareas accesible con F1
+│       ├── signature_dialog.py previsualización y selección de firmas
 │       ├── theme.py            paleta y hoja de estilos claro/oscuro
 │       ├── icons.py            iconos SVG generados en memoria
 │       ├── widgets.py          componentes reutilizables
@@ -395,7 +499,7 @@ firma-masiva-pdfs/
 │       ├── dialogs.py          fondo blanco, registro, errores, plantillas…
 │       ├── main_window.py      la ventana
 │       └── panels/             documentos, elementos, inspector, página, salida, sellos, progreso
-├── tests/                      más de 350 tests
+├── tests/                      más de 400 tests
 └── build/                      iconos, spec de PyInstaller y scripts
 ```
 
@@ -444,11 +548,31 @@ python -m pytest tests/test_stamp_accuracy.py -v   # el que más importa
 | `test_naming.py` | que el original nunca se sobrescribe, colisiones, saneado de nombres |
 | `test_core_misc.py` | unidades, variables, página del elemento y migración de plantillas antiguas, tratamiento de imágenes |
 | `test_services.py` | ajustes, biblioteca, plantillas, historial y registro |
+| `test_signature_import.py` | detección en macOS y Windows, transparencias, duplicados, archivos protegidos y errores de escritura |
 | `test_ui_integration.py` | que el lienzo coincide con el motor, que el sello solo se dibuja en su página, deshacer, arrastrar y soltar, y un lote completo desde la interfaz |
 
 ---
 
 ## Generar el ejecutable
+
+Ejecuta cada script en el sistema de destino, desde la raíz del proyecto.
+Instala las herramientas con `python -m pip install -r requirements-dev.txt`
+en el entorno virtual. Los paquetes y sus sumas SHA-256 quedan en `build/out`.
+
+El flujo [Aplicaciones de escritorio](.github/workflows/build.yml) prueba y
+empaqueta la aplicación en Windows, Linux y macOS. Se activa desde GitHub
+Actions, en solicitudes de incorporación y al subir etiquetas `v*`. Cada
+ejecutable admite `--smoke-test` para comprobar el arranque en un perfil
+temporal. El flujo guarda los paquetes como artefactos de la ejecución.
+
+### Linux
+
+```bash
+./build/build_linux.sh
+```
+
+El script ejecuta las pruebas, construye la aplicación con PyInstaller,
+comprueba que arranca y genera un archivo `.tar.gz` para la arquitectura local.
 
 ### Windows
 

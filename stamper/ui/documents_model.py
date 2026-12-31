@@ -21,6 +21,7 @@ from PySide6.QtCore import (QAbstractListModel, QModelIndex, QRect, QSize, Qt,
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
+from .i18n import tr
 from ..core.batch import ItemStatus
 from ..core.pdf_engine import DocumentInfo
 from ..core.units import describe_page_size
@@ -73,8 +74,8 @@ class DocumentEntry:
         if self.metadata_error:
             return self.metadata_error
         if self.info is None:
-            return "Leyendo…"
-        pages = f"{self.info.page_count} pag." if self.info.page_count != 1 else "1 pag."
+            return tr("Leyendo…")
+        pages = tr("{0} pag.", self.info.page_count) if self.info.page_count != 1 else tr("1 pag.")
         parts = [pages, human_size(self.info.file_size)]
         if self.info.pages:
             first = self.info.pages[0]
@@ -85,8 +86,8 @@ class DocumentEntry:
 
     def status_text(self) -> str:
         if self.status is ItemStatus.PENDING and self.metadata_error:
-            return "Error"
-        return self.status.label
+            return tr("Error")
+        return tr(self.status.label)
 
     def status_kind(self) -> str:
         if self.metadata_error and self.status is ItemStatus.PENDING:
@@ -113,7 +114,11 @@ class DocumentsModel(QAbstractListModel):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._entries: list[DocumentEntry] = []
-        self._keys: set[str] = set()
+        self._rows: dict[str, int] = {}
+        self._pages = 0
+        self._usable = 0
+        self._pending = 0
+        self._counts = dict.fromkeys(ItemStatus, 0)
 
     # ------------------------------------------------------------------
     # API de Qt
@@ -135,7 +140,7 @@ class DocumentsModel(QAbstractListModel):
                 lines.append(entry.message)
             lines.extend(entry.warnings)
             if entry.destination:
-                lines.append(f"Resultado: {entry.destination}")
+                lines.append(tr("Resultado: {0}", entry.destination))
             return "\n".join(line for line in lines if line)
         return None
 
@@ -163,18 +168,30 @@ class DocumentsModel(QAbstractListModel):
         return [e.path for e in self._entries if e.is_usable()]
 
     def row_of(self, path: Path) -> int:
-        key = os.path.normcase(str(path))
-        for row, entry in enumerate(self._entries):
-            if entry.key == key:
-                return row
-        return -1
+        return self._rows.get(os.path.normcase(str(path)), -1)
+
+    @property
+    def usable_count(self) -> int:
+        return self._usable
+
+    @property
+    def pending_count(self) -> int:
+        return self._pending
+
+    def batch_index(self, entry: DocumentEntry | None) -> int:
+        if entry is None:
+            return 1
+        row = self.row_of(entry.path)
+        if self._usable == len(self._entries):
+            return max(1, row + 1)
+        return 1 + sum(e.is_usable() for e in self._entries[:max(row, 0)])
 
     def pending_metadata(self) -> list[Path]:
         return [e.path for e in self._entries
                 if e.info is None and not e.metadata_error]
 
     def total_pages(self) -> int:
-        return sum(e.page_count for e in self._entries)
+        return self._pages
 
     # ------------------------------------------------------------------
     # Modificación
@@ -185,15 +202,17 @@ class DocumentsModel(QAbstractListModel):
         for raw in paths:
             path = Path(raw)
             key = os.path.normcase(str(path))
-            if key in self._keys:
+            if key in self._rows:
                 continue
-            self._keys.add(key)
+            self._rows[key] = len(self._entries) + len(fresh)
             fresh.append(DocumentEntry(path))
         if not fresh:
             return []
         start = len(self._entries)
         self.beginInsertRows(QModelIndex(), start, start + len(fresh) - 1)
         self._entries.extend(fresh)
+        self._counts[ItemStatus.PENDING] += len(fresh)
+        self._pending += len(fresh)
         self.endInsertRows()
         self.countChanged.emit(len(self._entries))
         return [entry.path for entry in fresh]
@@ -203,8 +222,13 @@ class DocumentsModel(QAbstractListModel):
                           reverse=True):
             self.beginRemoveRows(QModelIndex(), row, row)
             entry = self._entries.pop(row)
-            self._keys.discard(entry.key)
+            del self._rows[entry.key]
+            self._pages -= entry.page_count
+            self._usable -= int(entry.is_usable())
+            self._pending -= int(entry.info is None and not entry.metadata_error)
+            self._counts[entry.status] -= 1
             self.endRemoveRows()
+        self._rows = {entry.key: i for i, entry in enumerate(self._entries)}
         self.countChanged.emit(len(self._entries))
 
     def clear(self) -> None:
@@ -212,7 +236,9 @@ class DocumentsModel(QAbstractListModel):
             return
         self.beginResetModel()
         self._entries.clear()
-        self._keys.clear()
+        self._rows.clear()
+        self._pages = self._pending = self._usable = 0
+        self._counts = dict.fromkeys(ItemStatus, 0)
         self.endResetModel()
         self.countChanged.emit(0)
 
@@ -226,8 +252,14 @@ class DocumentsModel(QAbstractListModel):
         if row < 0:
             return
         entry = self._entries[row]
+        self._pages -= entry.page_count
+        self._usable -= int(entry.is_usable())
+        self._pending -= int(entry.info is None and not entry.metadata_error)
         entry.info = info
         entry.metadata_error = error or ""
+        self._pages += entry.page_count
+        self._usable += int(entry.is_usable())
+        self._pending += int(entry.info is None and not entry.metadata_error)
         self._touch(row)
 
     def set_status(self, path: Path, status: ItemStatus, *, message: str = "",
@@ -237,6 +269,8 @@ class DocumentsModel(QAbstractListModel):
         if row < 0:
             return
         entry = self._entries[row]
+        self._counts[entry.status] -= 1
+        self._counts[status] += 1
         entry.status = status
         entry.message = message
         entry.destination = destination
@@ -247,6 +281,8 @@ class DocumentsModel(QAbstractListModel):
         """Vuelve todo a Pendiente, conservando los metadatos ya leídos."""
         if not self._entries:
             return
+        self._counts = dict.fromkeys(ItemStatus, 0)
+        self._counts[ItemStatus.PENDING] = len(self._entries)
         for entry in self._entries:
             entry.status = ItemStatus.PENDING
             entry.message = ""
@@ -256,10 +292,7 @@ class DocumentsModel(QAbstractListModel):
                               self.index(len(self._entries) - 1, 0))
 
     def status_counts(self) -> dict[ItemStatus, int]:
-        counts = {status: 0 for status in ItemStatus}
-        for entry in self._entries:
-            counts[entry.status] += 1
-        return counts
+        return self._counts.copy()
 
 
 class DocumentDelegate(QStyledItemDelegate):
@@ -267,7 +300,7 @@ class DocumentDelegate(QStyledItemDelegate):
 
     def sizeHint(self, option: QStyleOptionViewItem,      # noqa: N802
                  index: QModelIndex) -> QSize:
-        return QSize(option.rect.width(), ROW_HEIGHT)
+        return QSize(1, ROW_HEIGHT)
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem,
               index: QModelIndex) -> None:
@@ -310,7 +343,7 @@ class DocumentDelegate(QStyledItemDelegate):
         if entry.status is not ItemStatus.PENDING or entry.metadata_error:
             label = entry.status_text()
             badge_font = QFont(option.font)
-            badge_font.setPointSizeF(max(option.font.pointSizeF() - 1.5, 7.0))
+            badge_font.setPixelSize(10)
             badge_font.setWeight(QFont.Weight.DemiBold)
             painter.setFont(badge_font)
             metrics = QFontMetrics(badge_font)
@@ -346,7 +379,7 @@ class DocumentDelegate(QStyledItemDelegate):
                          | Qt.AlignmentFlag.AlignVCenter, name)
 
         detail_font = QFont(option.font)
-        detail_font.setPointSizeF(max(option.font.pointSizeF() - 1.5, 7.0))
+        detail_font.setPixelSize(11)
         painter.setFont(detail_font)
         detail_colour = p.danger if entry.metadata_error else p.text_muted
         painter.setPen(QColor(detail_colour))

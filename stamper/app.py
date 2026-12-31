@@ -60,7 +60,7 @@ def create_application(argv: list[str] | None = None) -> QApplication:
     return app
 
 
-def run(argv: list[str] | None = None) -> int:
+def run(argv: list[str] | None = None, *, smoke_test: bool = False) -> int:
     """Punto de entrada: monta todo y entra en el bucle de eventos."""
     app = create_application(argv)
     configure_windows_taskbar()
@@ -84,12 +84,15 @@ def run(argv: list[str] | None = None) -> int:
         pass        # Qt anterior a 6.5: se queda con el tema del arranque
 
     window.show()
+    if smoke_test:
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(100, window.close)
 
     # Los PDFs pasados por la línea de órdenes se añaden a la lista, lo que
     # permite "Abrir con" desde el explorador de archivos.
     extra = [arg for arg in (argv if argv is not None else sys.argv)[1:]
              if not arg.startswith("-")]
     if extra:
-        controller.add_paths(extra)
+        controller.add_paths_async(extra)
 
     return app.exec()

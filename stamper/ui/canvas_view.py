@@ -191,11 +191,15 @@ class PageView(QGraphicsView):
     paths_dropped = Signal(list, object)      # rutas, punto de la escena o None
     stamp_dropped = Signal(str, object)       # id de biblioteca, punto o None
 
-    def __init__(self, engine: PDFEngine, parent: QWidget | None = None) -> None:
+    def __init__(self, engine: PDFEngine, parent: QWidget | None = None, *,
+                 pool: QThreadPool | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("PageView")
+        # Las coordenadas del PDF conservan el origen visual en la esquina izquierda.
+        self.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         self._engine = engine
-        self._pool = QThreadPool.globalInstance()
+        self._pool = pool or QThreadPool.globalInstance()
+        self._render_task: RenderTask | None = None
 
         self._scene = PageScene(self)
         self.setScene(self._scene)
@@ -212,6 +216,7 @@ class PageView(QGraphicsView):
         self._source: Path | None = None
         self._page_index = 0
         self._page_count = 0
+        self._batch_index = self._batch_size = 1
         self._zoom = 1.0
         self._fit_mode: str | None = "page"      # "page", "width" o None
         self._token = 0
@@ -232,6 +237,10 @@ class PageView(QGraphicsView):
     @property
     def page_scene(self) -> PageScene:
         return self._scene
+
+    @property
+    def fit_mode(self) -> str | None:
+        return self._fit_mode
 
     @property
     def zoom(self) -> float:
@@ -256,6 +265,7 @@ class PageView(QGraphicsView):
                      geometry: PageGeometry | None = None, *,
                      page_index: int = 0, keep_view: bool = False) -> None:
         """Muestra un documento. ``keep_view`` conserva zoom y desplazamiento."""
+        self.cancel_render()
         self._source = Path(source) if source else None
         self._page_count = max(int(page_count), 0)
         self._page_index = min(max(page_index, 0), max(self._page_count - 1, 0))
@@ -292,6 +302,9 @@ class PageView(QGraphicsView):
     # ------------------------------------------------------------------
     # Vista previa final ("resultado real")
     # ------------------------------------------------------------------
+    def set_batch_context(self, index: int, total: int) -> None:
+        self._batch_index, self._batch_size = index, max(total, 1)
+
     def set_final_preview(self, enabled: bool, elements: Sequence[Element] | None = None,
                           policy: MissingPagePolicy = MissingPagePolicy.SKIP_DOCUMENT
                           ) -> None:
@@ -382,27 +395,38 @@ class PageView(QGraphicsView):
         scale = self._zoom * ratio
         geometry = self._scene.geometry
         megapixels = (geometry.width * scale) * (geometry.height * scale) / 1e6
-        if megapixels > 42.0:
-            scale *= math.sqrt(42.0 / megapixels)
+        if megapixels > 16.0:
+            scale *= math.sqrt(16.0 / megapixels)
         return max(scale, 0.05)
+
+    def cancel_render(self) -> None:
+        self._render_timer.stop()
+        self._pending_token = -1
+        if self._render_task is not None:
+            self._render_task.cancelled.set()
+            self._render_task = None
 
     def _launch_render(self) -> None:
         if self._source is None:
             return
+        self.cancel_render()
         self._token += 1
         self._pending_token = self._token
         elements = self._preview_elements if self._final_preview else None
         context = None
         if elements:
-            context = VariableContext.for_preview(self._source,
-                                                  max(self._page_count, 1))
+            context = VariableContext(
+                source=self._source, page_number=self._page_index + 1,
+                page_count=max(self._page_count, 1),
+                index=self._batch_index, total=self._batch_size)
         task = RenderTask(self._engine, self._source, self._page_index,
                           self._render_scale(), self._token,
                           elements=elements, missing_page_policy=self._policy,
                           context=context)
         task.signals.finished.connect(self._on_rendered)
         task.signals.failed.connect(self._on_render_failed)
-        self._pool.start(task)
+        self._render_task = task
+        self._pool.start(task, 1)
 
     def _on_rendered(self, result: RenderResult) -> None:
         # Un resultado de un token antiguo llega cuando el usuario ya ha vuelto a

@@ -16,12 +16,25 @@ from pathlib import Path
 from typing import Any
 
 from ..core.models import BatchPlacementMode, OutputConfig
+from ..languages import LANGUAGES
 from ..core.pages import MissingPagePolicy
 from ..core.units import Unit
 from . import paths
 from .jsonstore import read_json, write_json
 
 SETTINGS_VERSION = 1
+SIGNATURE_APPS = {
+    "Foxit": "Foxit PhantomPDF / PDF Editor / Reader",
+    "Adobe": "Adobe Acrobat / Reader",
+    "Nitro": "Nitro PDF Pro / PDFpen",
+    "PDF-XChange": "PDF-XChange Editor / Viewer",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class SignatureSources:
+    apps: frozenset[str] = frozenset(SIGNATURE_APPS)
+    folders: tuple[Path, ...] = ()
 
 
 class Theme:
@@ -37,6 +50,7 @@ DEFAULTS: dict[str, Any] = {
     "version": SETTINGS_VERSION,
     # Apariencia
     "theme": Theme.SYSTEM,
+    "language": "es",
     "unit": Unit.MM.value,
     "window_geometry": "",          # QByteArray en base64
     "window_state": "",
@@ -44,6 +58,8 @@ DEFAULTS: dict[str, Any] = {
     # Carpetas recordadas
     "last_pdf_folder": "",
     "last_image_folder": "",
+    "signature_apps": list(SIGNATURE_APPS),
+    "signature_folders": [],
     "last_output_folder": "",
     "include_subfolders": True,
     # Comportamiento
@@ -126,6 +142,31 @@ class SettingsStore:
     # ------------------------------------------------------------------
     # Accesos tipados para que la interfaz no manipule cadenas sueltas
     # ------------------------------------------------------------------
+    @property
+    def language(self) -> str:
+        value = self.get("language")
+        return value if isinstance(value, str) and value in LANGUAGES else "es"
+
+    @language.setter
+    def language(self, value: str) -> None:
+        self.set("language", value if isinstance(value, str) and value in LANGUAGES else "es")
+
+    @property
+    def signature_sources(self) -> SignatureSources:
+        enabled = self.get("signature_apps")
+        folders = self.get("signature_folders")
+        apps = (frozenset(key for key in SIGNATURE_APPS if key in enabled)
+                if isinstance(enabled, list) else frozenset(SIGNATURE_APPS))
+        paths = tuple(dict.fromkeys(
+            Path(item) for item in (folders if isinstance(folders, list) else [])
+            if isinstance(item, str) and "\x00" not in item and Path(item).is_absolute()))
+        return SignatureSources(apps, paths)
+
+    @signature_sources.setter
+    def signature_sources(self, sources: SignatureSources) -> None:
+        self.update({"signature_apps": sorted(sources.apps),
+                     "signature_folders": [str(path) for path in sources.folders]})
+
     @property
     def theme(self) -> str:
         value = str(self.get("theme", Theme.SYSTEM))

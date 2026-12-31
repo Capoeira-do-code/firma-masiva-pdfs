@@ -33,11 +33,11 @@ Set-StrictMode -Version Latest
 
 $root = Split-Path -Parent (Split-Path -Parent $PSCommandPath)
 $buildDir = Join-Path $root "build"
-$workDir = Join-Path $buildDir "work"
+$workDir = Join-Path $buildDir "work\windows"
 $outDir = Join-Path $buildDir "out"
 $exeName = "FirmaMasivaPDF"
 $appName = "Firma Masiva PDF"
-$version = "1.1.0"
+$version = "1.4.0"
 
 function Write-Step([string]$text) {
     Write-Host ""
@@ -201,7 +201,7 @@ try {
 
     # --- dependencias -----------------------------------------------------
     Write-Step "Comprobando las dependencias"
-    $missing = Invoke-Native $python @("-c", "import PySide6, pymupdf, PIL, PyInstaller") -AllowFailure
+    $missing = Invoke-Native $python @("-c", "import PySide6, pymupdf, PIL, certifi, PyInstaller") -AllowFailure
     if ($missing -ne 0) {
         Write-Host "   Instalando lo que falta..." -ForegroundColor Yellow
         $null = Invoke-Native $python @("-m", "pip", "install", "-r",
@@ -256,13 +256,16 @@ VSVersionInfo(
 
     # --- dejar libre la carpeta de salida ---------------------------------
     Write-Step "Preparando la carpeta de salida"
-    if (-not (Close-ProcessesUsing -Folder $outDir -Force:$Force)) {
+    $previous = Join-Path $outDir $exeName
+    if ($OneFile) { $previous += ".exe" }
+    if (-not (Close-ProcessesUsing -Folder $previous -Force:$Force)) {
         throw ("La compilación anterior sigue abierta y bloquea sus archivos. " +
                "Cierra la ventana de $appName y vuelve a ejecutar el script, " +
                "o usa -Force para que lo haga por ti.")
     }
     $script:lastRemoveError = $null
-    if (-not (Remove-Tree -Path $outDir)) {
+    if ((Test-Path -LiteralPath $previous -PathType Container) -and
+        -not (Remove-Tree -Path $previous)) {
         $detail = ""
         if ($script:lastRemoveError) { $detail = " Detalle: $script:lastRemoveError" }
         throw ("No se ha podido vaciar '$outDir'.$detail`n" +
@@ -313,7 +316,9 @@ VSVersionInfo(
         Write-Host "   Carpeta completa: $totalMb MB"
 
         Write-Step "Empaquetando en un .zip para distribuir"
-        $zipPath = Join-Path $outDir "$exeName-$version-windows.zip"
+        $arch = (& $python -c "import platform; print(platform.machine().lower().replace('amd64', 'x86_64'))")
+        Set-Content -LiteralPath (Join-Path $folder "_internal/$exeName.version") -Value $version -Encoding ascii
+        $zipPath = Join-Path $outDir "$exeName-$version-windows-$arch.zip"
         # Justo después de compilar, el antivirus suele estar analizando los
         # archivos recien escritos y los mantiene bloqueados un momento. Se
         # reintenta, y si no hay manera se avisa sin dar la compilación por
@@ -335,6 +340,8 @@ VSVersionInfo(
         }
         if ($zipped) {
             $zipMb = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 1)
+            $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path -Leaf $zipPath)" | Set-Content -LiteralPath "$zipPath.sha256" -Encoding ascii
             Write-Host "   $zipPath ($zipMb MB)"
         } else {
             Write-Host "   No se ha podido crear el .zip (archivos en uso)." `

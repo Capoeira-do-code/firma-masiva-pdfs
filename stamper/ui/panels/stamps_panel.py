@@ -13,13 +13,14 @@ from __future__ import annotations
 
 
 from PySide6.QtCore import QMimeData, QPoint, QSize, Qt, Signal
-from PySide6.QtGui import QDrag, QIcon, QPixmap
+from PySide6.QtGui import QDrag, QIcon, QImageReader, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QInputDialog, QListWidget,
                                QListWidgetItem, QMenu, QMessageBox, QWidget)
 
+from ..i18n import tr
 from ...services.stamp_library import Stamp
 from .. import icons, theme
-from ..widgets import Card, DropZone, Hint, IconButton
+from ..widgets import Card, DropZone, Hint, IconButton, LabeledButton
 
 ID_ROLE = Qt.ItemDataRole.UserRole + 1
 THUMB = QSize(78, 52)
@@ -51,20 +52,20 @@ class StampsPanel(Card):
     stamp_chosen = Signal(str)
     add_requested = Signal()
     paste_requested = Signal()
+    import_requested = Signal()
     paths_dropped = Signal(list)
     rename_requested = Signal(str, str)
     delete_requested = Signal(str)
     duplicate_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__("Sellos y firmas", parent)
+        super().__init__(tr("Sellos y firmas"), parent)
         self.setAcceptDrops(True)
 
-        self._add = IconButton("plus", "Añadir una imagen a la biblioteca", self,
+        self._add = IconButton("plus", tr("Añadir una imagen a la biblioteca"), self,
                                button_size=26, size=15)
         self._add.clicked.connect(self.add_requested.emit)
-        self._paste = IconButton("clipboard", "Pegar una imagen del portapapeles "
-                                 "(Ctrl+V)", self, button_size=26, size=15)
+        self._paste = IconButton("clipboard", tr("Pegar una imagen del portapapeles (Ctrl+V)"), self, button_size=26, size=15)
         self._paste.clicked.connect(self.paste_requested.emit)
         self.add_header_widget(self._paste)
         self.add_header_widget(self._add)
@@ -89,8 +90,8 @@ class StampsPanel(Card):
         self.list.itemDoubleClicked.connect(self._on_item_activated)
         self.add(self.list)
 
-        self._empty = DropZone("stamp", "Arrastra tu firma",
-                               "o pulsa para elegir una imagen",
+        self._empty = DropZone("stamp", tr("Arrastra tu firma"),
+                               tr("o pulsa para elegir una imagen"),
                                accepts=(".png", ".jpg", ".jpeg", ".webp", ".bmp",
                                         ".tif", ".tiff"),
                                compact=True)
@@ -99,10 +100,15 @@ class StampsPanel(Card):
         self.add(self._empty)
 
         self._hint = Hint(
-            "Doble clic para colocar · También puedes arrastrar al documento.")
+            tr("Doble clic para colocar · También puedes arrastrar al documento."))
         self.add(self._hint)
 
+        self.import_button = LabeledButton("arrow-down", tr("Importar firmas…"), self)
+        self.import_button.clicked.connect(self.import_requested.emit)
+        self.add(self.import_button)
+
         self.set_stamps([])
+        self.set_collapsible(False)
 
     # ------------------------------------------------------------------
     def set_stamps(self, stamps: list[Stamp], selected_id: str | None = None) -> None:
@@ -113,7 +119,12 @@ class StampsPanel(Card):
             item.setToolTip(f"{stamp.name}\n{stamp.describe()}")
             item.setTextAlignment(Qt.AlignmentFlag.AlignHCenter
                                   | Qt.AlignmentFlag.AlignTop)
-            pixmap = QPixmap(str(stamp.path()))
+            # Una miniatura por sello, incluso con fotografías grandes.
+            reader = QImageReader(str(stamp.path()))
+            size = reader.size()
+            if size.isValid():
+                reader.setScaledSize(size.scaled(THUMB * 2, Qt.AspectRatioMode.KeepAspectRatio))
+            pixmap = QPixmap.fromImage(reader.read())
             if not pixmap.isNull():
                 item.setIcon(QIcon(pixmap))
             else:
@@ -150,8 +161,8 @@ class StampsPanel(Card):
         item = self.list.itemAt(position)
         if item is None:
             menu = QMenu(self)
-            add = menu.addAction("Añadir una imagen…")
-            paste = menu.addAction("Pegar del portapapeles")
+            add = menu.addAction(tr("Añadir una imagen…"))
+            paste = menu.addAction(tr("Pegar del portapapeles"))
             chosen = menu.exec(self.list.viewport().mapToGlobal(position))
             if chosen is add:
                 self.add_requested.emit()
@@ -161,28 +172,27 @@ class StampsPanel(Card):
 
         stamp_id = item.data(ID_ROLE)
         menu = QMenu(self)
-        use = menu.addAction("Usar este sello")
+        use = menu.addAction(tr("Usar este sello"))
         menu.addSeparator()
-        rename = menu.addAction("Renombrar…")
-        duplicate = menu.addAction("Duplicar")
+        rename = menu.addAction(tr("Renombrar…"))
+        duplicate = menu.addAction(tr("Duplicar"))
         menu.addSeparator()
-        delete = menu.addAction("Eliminar de la biblioteca")
+        delete = menu.addAction(tr("Eliminar de la biblioteca"))
 
         chosen = menu.exec(self.list.viewport().mapToGlobal(position))
         if chosen is use:
             self.stamp_chosen.emit(stamp_id)
         elif chosen is rename:
             name, accepted = QInputDialog.getText(
-                self, "Renombrar sello", "Nombre:", text=item.text())
+                self, tr("Renombrar sello"), tr("Nombre:"), text=item.text())
             if accepted and name.strip():
                 self.rename_requested.emit(stamp_id, name.strip())
         elif chosen is duplicate:
             self.duplicate_requested.emit(stamp_id)
         elif chosen is delete:
             answer = QMessageBox.question(
-                self, "Eliminar sello",
-                f"Se quitará '{item.text()}' de la biblioteca.\n"
-                "El archivo original que importaste no se toca.",
+                self, tr("Eliminar sello"),
+                tr("Se quitará '{0}' de la biblioteca.\nEl archivo original que importaste no se toca.", item.text()),
                 QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Yes,
                 QMessageBox.StandardButton.Cancel)
             if answer == QMessageBox.StandardButton.Yes:

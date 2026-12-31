@@ -1,8 +1,8 @@
 """Trabajo en segundo plano: renderizado, lectura de metadatos y proceso del lote.
 
-Ninguna operación sobre PDFs ocurre en el hilo de la interfaz. El renderizado y
-la lectura de metadatos van a un ``QThreadPool`` (tareas cortas y descartables),
-y el lote a un ``QThread`` dedicado (tarea larga, cancelable).
+Los trabajos de MuPDF comparten una cola de un solo hilo. Las vistas previas
+tienen prioridad sobre los bloques de metadatos. La búsqueda de archivos y
+las descargas usan otra cola para no retener el visor.
 
 Las tareas de renderizado llevan un *token* creciente. Cuando el usuario mueve
 el zoom varias veces seguidas llegan varios resultados, y la vista solo acepta
@@ -16,14 +16,17 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Callable, Mapping, Sequence
 
-from PySide6.QtCore import QObject, QRunnable, QThread, Signal
+from PIL import Image
+from PySide6.QtCore import QObject, QRunnable, Signal
 from PySide6.QtGui import QImage
 
+from .i18n import error_text, tr
 from ..core.batch import BatchProcessor, BatchReport, ItemResult
 from ..core.errors import StamperError
-from ..core.models import Element, OutputConfig
+from ..core.images import remove_white_background
+from ..core.models import Element, ImageElement, OutputConfig
 from ..core.pages import MissingPagePolicy
 from ..core.pdf_engine import DocumentInfo, PDFEngine, RenderedPage
 from ..core.variables import VariableContext
@@ -65,7 +68,15 @@ class _RenderSignals(QObject):
     failed = Signal(int, str)      # token, mensaje
 
 
-class RenderTask(QRunnable):
+class PreviewTask(QRunnable):
+    """Permite omitir una vista obsoleta sin retirar objetos del pool de Qt."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.cancelled = threading.Event()
+
+
+class RenderTask(PreviewTask):
     """Rasteriza una página, con o sin los sellos aplicados."""
 
     def __init__(self, engine: PDFEngine, source: Path, page_index: int,
@@ -87,6 +98,8 @@ class RenderTask(QRunnable):
 
     def run(self) -> None:          # se ejecuta en un hilo del pool
         try:
+            if self.cancelled.is_set():
+                return
             if self._elements:
                 page = self._engine.render_stamped_page(
                     self._source, self._page_index, self._elements, self._scale,
@@ -105,18 +118,42 @@ class RenderTask(QRunnable):
             )
             self.signals.finished.emit(result)
         except StamperError as exc:
-            self.signals.failed.emit(self._token, exc.user_message)
+            self.signals.failed.emit(self._token, error_text(exc))
         except Exception as exc:        # una vista rota no debe cerrar la app
             self.signals.failed.emit(self._token,
-                                     f"No se ha podido dibujar la página: {exc}")
+                                     tr("No se ha podido dibujar la página: {0}", exc))
 
 
-class _TextPreviewSignals(QObject):
-    finished = Signal(str, object, float)     # id de elemento, QImage, escala
-    failed = Signal(str, str)
+class _ElementPreviewSignals(QObject):
+    finished = Signal(str, object, object)  # id, tarea, QImage o None
 
 
-class TextPreviewTask(QRunnable):
+class ImagePreviewTask(PreviewTask):
+    """Decodifica una sola copia para el inspector y el lienzo, sin tocar QtWidgets."""
+
+    def __init__(self, element: ImageElement) -> None:
+        super().__init__()
+        self.signals = _ElementPreviewSignals()
+        self._element = element.copy()
+        self.size = (0, 0)
+
+    def run(self) -> None:
+        if self.cancelled.is_set():
+            return
+        try:
+            with Image.open(self._element.image_path) as source:
+                self.size = source.size
+                source.thumbnail((1600, 1600))
+                rgba = remove_white_background(
+                    source.convert("RGBA"), self._element.white_removal)
+                image = QImage(rgba.tobytes(), rgba.width, rgba.height,
+                               rgba.width * 4, QImage.Format.Format_RGBA8888).copy()
+        except Exception:
+            image = None
+        self.signals.finished.emit(self._element.id, self, image)
+
+
+class TextPreviewTask(PreviewTask):
     """Rasteriza un sello de texto para dibujarlo en el lienzo.
 
     El texto se pinta con el mismo motor que lo escribirá en el PDF, de modo que
@@ -127,7 +164,7 @@ class TextPreviewTask(QRunnable):
                  context: VariableContext | None = None) -> None:
         super().__init__()
         self.setAutoDelete(True)
-        self.signals = _TextPreviewSignals()
+        self.signals = _ElementPreviewSignals()
         self._engine = engine
         self._element = element
         self._dpi = dpi
@@ -135,13 +172,14 @@ class TextPreviewTask(QRunnable):
 
     def run(self) -> None:
         try:
+            if self.cancelled.is_set():
+                return
             page = self._engine.render_text_preview(self._element, self._dpi,
                                                     self._context)
-            self.signals.finished.emit(self._element.id,
-                                       rendered_to_image(page, alpha=True),
-                                       page.scale)
-        except Exception as exc:
-            self.signals.failed.emit(self._element.id, str(exc))
+            image = rendered_to_image(page, alpha=True)
+        except Exception:
+            image = None
+        self.signals.finished.emit(self._element.id, self, image)
 
 
 # ---------------------------------------------------------------------------
@@ -155,7 +193,7 @@ class MetadataResult:
 
 
 class _MetadataSignals(QObject):
-    batch_ready = Signal(list)     # list[MetadataResult]
+    batch_ready = Signal(object, list)     # list[MetadataResult]
 
 
 class MetadataTask(QRunnable):
@@ -166,24 +204,28 @@ class MetadataTask(QRunnable):
     lectura en si.
     """
 
-    def __init__(self, engine: PDFEngine, sources: Sequence[Path]) -> None:
+    def __init__(self, engine: PDFEngine, sources: Sequence[Path],
+                 cancelled: threading.Event) -> None:
         super().__init__()
         self.setAutoDelete(True)
         self.signals = _MetadataSignals()
+        self._cancelled = cancelled
         self._engine = engine
         self._sources = [Path(p) for p in sources]
 
     def run(self) -> None:
         results: list[MetadataResult] = []
         for source in self._sources:
+            if self._cancelled.is_set():
+                return
             try:
                 results.append(MetadataResult(source, self._engine.inspect(source)))
             except StamperError as exc:
-                results.append(MetadataResult(source, None, exc.user_message))
+                results.append(MetadataResult(source, None, error_text(exc)))
             except Exception as exc:
                 results.append(MetadataResult(source, None,
                                               f"{type(exc).__name__}: {exc}"))
-        self.signals.batch_ready.emit(results)
+        self.signals.batch_ready.emit(self._cancelled, results)
 
 
 # ---------------------------------------------------------------------------
@@ -252,10 +294,10 @@ class PdfDiscoveryTask(QRunnable):
                 if len(batch) >= self.BATCH_SIZE:
                     self.signals.batch.emit(self.job_id, batch)
                     batch = []
-                    emit_progress(force=True)
+                    emit_progress()
         except Exception as exc:
             self.signals.failed.emit(self.job_id,
-                f"No se ha podido revisar la carpeta: {exc}")
+                tr("No se ha podido revisar la carpeta: {0}", exc))
             return
         if batch and not self._cancelled.is_set():
             self.signals.batch.emit(self.job_id, batch)
@@ -266,68 +308,86 @@ class PdfDiscoveryTask(QRunnable):
 
 
 # ---------------------------------------------------------------------------
-# Actualizaciones
+# Importación de firmas y actualizaciones
 # ---------------------------------------------------------------------------
-class _UpdateSignals(QObject):
+class _TaskSignals(QObject):
     finished = Signal(object)
     failed = Signal(str)
+
+
+class SignatureTask(QRunnable):
+    """Lectura de firmas y escritura de las copias fuera del hilo de la ventana."""
+
+    def __init__(self, operation: Callable[[], object]) -> None:
+        super().__init__()
+        self.operation = operation
+        self.signals = _TaskSignals()
+
+    def run(self) -> None:
+        try:
+            result = self.operation()
+        except FileExistsError:
+            self.signals.failed.emit(tr("Ese archivo ya existe. Elige otro nombre."))
+        except Exception:
+            self.signals.failed.emit(tr("No se pudo completar la operación. Revisa los permisos de la carpeta."))
+        else:
+            self.signals.finished.emit(result)
 
 
 class UpdateCheckTask(QRunnable):
     """Consulta GitHub sin retrasar el arranque de la ventana."""
 
-    def __init__(self, updater: GitHubUpdater, token: str) -> None:
+    def __init__(self, updater: GitHubUpdater) -> None:
         super().__init__()
         self.setAutoDelete(True)
-        self.signals = _UpdateSignals()
+        self.signals = _TaskSignals()
         self._updater = updater
-        self._token = token
 
     def run(self) -> None:
         try:
-            result = self._updater.check(self._token)
+            result = self._updater.check()
         except UpdateError as exc:
             self.signals.failed.emit(str(exc))
         except Exception as exc:
             self.signals.failed.emit(
-                f"No se ha podido comprobar la actualización: {exc}")
+                tr("No se ha podido comprobar la actualización: {0}", exc))
         else:
             self.signals.finished.emit(result)
-        finally:
-            self._token = ""
 
 
 class UpdateDownloadTask(QRunnable):
     """Descarga, verifica y extrae una release en segundo plano."""
 
-    def __init__(self, updater: GitHubUpdater, info: UpdateInfo,
-                 token: str) -> None:
+    def __init__(self, updater: GitHubUpdater, info: UpdateInfo) -> None:
         super().__init__()
         self.setAutoDelete(True)
-        self.signals = _UpdateSignals()
+        self.signals = _TaskSignals()
         self._updater = updater
         self._info = info
-        self._token = token
 
     def run(self) -> None:
         try:
-            result = self._updater.download_and_prepare(
-                self._info, self._token)
+            result = self._updater.download_and_prepare(self._info)
         except UpdateError as exc:
             self.signals.failed.emit(str(exc))
         except Exception as exc:
             self.signals.failed.emit(
-                f"No se ha podido preparar la actualización: {exc}")
+                tr("No se ha podido preparar la actualización: {0}", exc))
         else:
             self.signals.finished.emit(result)
-        finally:
-            self._token = ""
 
 
 # ---------------------------------------------------------------------------
 # Proceso del lote
 # ---------------------------------------------------------------------------
-class BatchWorker(QThread):
+class _BatchSignals(QObject):
+    progress = Signal(object)
+    item_done = Signal(object)
+    completed = Signal(object)
+    failed = Signal(str)
+
+
+class BatchWorker(QRunnable):
     """Ejecuta ``BatchProcessor`` fuera del hilo de la interfaz.
 
     La cancelación es cooperativa: se marca una bandera y el procesador la
@@ -335,17 +395,13 @@ class BatchWorker(QThread):
     termina de escribirse bien en lugar de quedarse a medias.
     """
 
-    progress = Signal(object)      # BatchProgress
-    item_done = Signal(object)     # ItemResult
-    completed = Signal(object)     # BatchReport
-    failed = Signal(str)
-
     def __init__(self, engine: PDFEngine, elements: Sequence[Element],
                  output: OutputConfig, sources: Sequence[Path], *,
                  missing_page_policy: MissingPagePolicy = MissingPagePolicy.SKIP_DOCUMENT,
                  elements_by_source: Mapping[Path, Sequence[Element]] | None = None,
-                 log=None, parent: QObject | None = None) -> None:
-        super().__init__(parent)
+                 log=None) -> None:
+        super().__init__()
+        self.signals = _BatchSignals()
         self._engine = engine
         self._elements = [e.copy() for e in elements]
         self._output = output.copy()
@@ -373,19 +429,22 @@ class BatchWorker(QThread):
         processor = BatchProcessor(
             self._engine, self._elements, self._output,
             missing_page_policy=self._policy,
-            on_progress=self.progress.emit,
-            on_item=self.item_done.emit,
+            on_progress=self.signals.progress.emit,
+            on_item=self.signals.item_done.emit,
             should_cancel=lambda: self._cancelled,
             on_log=on_log if self._log is not None else None,
             elements_by_source=self._elements_by_source,
         )
         try:
+            problems = processor.validate(self._sources)
+            if problems:
+                self.signals.failed.emit(problems[0])
+                return
             report: BatchReport = processor.run(self._sources)
             if self._log is not None:
                 self._log.batch_finished(report)
-            self.completed.emit(report)
+            self.signals.completed.emit(report)
         except StamperError as exc:
-            self.failed.emit(exc.user_message)
+            self.signals.failed.emit(error_text(exc))
         except Exception as exc:
-            self.failed.emit(f"Error inesperado al procesar: "
-                             f"{type(exc).__name__}: {exc}")
+            self.signals.failed.emit(tr("Error inesperado al procesar: {0}: {1}", type(exc).__name__, exc))

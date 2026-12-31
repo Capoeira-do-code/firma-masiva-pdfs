@@ -17,10 +17,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QListWidget,
                                QListWidgetItem, QStyledItemDelegate,
                                QStyleOptionViewItem, QWidget)
 
+from ..i18n import tr
 from ...core.models import Element, ElementKind
+from ...core.pages import PageScope
 from .. import icons, theme
 from ..theme import Space
-from ..widgets import Card, Hint, IconButton, LabeledButton
+from ..widgets import Card, IconButton, LabeledButton
 
 ID_ROLE = Qt.ItemDataRole.UserRole + 1
 
@@ -51,9 +53,9 @@ class _LayerDelegate(QStyledItemDelegate):
         palette = theme.active_palette()
         ratio = (option.widget.devicePixelRatioF()
                  if option.widget is not None else 1.0)
-        painter.drawPixmap(copy_rect, icons.pixmap(
+        painter.drawPixmap(copy_rect.adjusted(3, 3, -3, -3), icons.pixmap(
             "copy", palette.text_muted, 14, ratio))
-        painter.drawPixmap(delete_rect, icons.pixmap(
+        painter.drawPixmap(delete_rect.adjusted(3, 3, -3, -3), icons.pixmap(
             "trash", palette.danger, 14, ratio))
 
     def editorEvent(self, event, model, option, index) -> bool:  # noqa: N802
@@ -83,17 +85,8 @@ class ElementsPanel(Card):
     rename_requested = Signal(str, str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__("Capas del documento", parent)
+        super().__init__(tr("Capas del documento"), parent)
         self._loading = False
-
-        self._add_image = IconButton("image", "Añadir una imagen de firma o sello",
-                                     self, button_size=26, size=15)
-        self._add_image.clicked.connect(self.add_image_requested.emit)
-        self._add_text = IconButton("text", "Añadir un texto o una fecha",
-                                    self, button_size=26, size=15)
-        self._add_text.clicked.connect(self.add_text_requested.emit)
-        self.add_header_widget(self._add_image)
-        self.add_header_widget(self._add_text)
 
         self.list = QListWidget(self)
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -105,30 +98,22 @@ class ElementsPanel(Card):
         self._delegate.delete_clicked.connect(self.delete_requested.emit)
         self.list.setItemDelegate(self._delegate)
         self.list.setMaximumHeight(150)
-        self.list.setMinimumHeight(56)
+        self.list.setMinimumHeight(40)
         self.list.currentItemChanged.connect(self._on_current_changed)
         self.list.itemChanged.connect(self._on_item_changed)
         self.list.model().rowsMoved.connect(lambda *_: self._emit_order())
         self.add(self.list)
 
-        self._empty_hint = Hint("Añade una firma o un texto para empezar.")
-        self.add(self._empty_hint)
-
-        actions = QHBoxLayout()
-        actions.setSpacing(Space.XS)
-        self._up = IconButton("arrow-up", "Subir una capa", self, button_size=26, size=14)
-        self._down = IconButton("arrow-down", "Bajar una capa", self, button_size=26, size=14)
+        self._up = IconButton("arrow-up", tr("Subir una capa"), self, button_size=26, size=14)
+        self._down = IconButton("arrow-down", tr("Bajar una capa"), self, button_size=26, size=14)
         self._up.clicked.connect(lambda: self._move(-1))
         self._down.clicked.connect(lambda: self._move(1))
         for button in (self._up, self._down):
-            actions.addWidget(button)
-        actions.addWidget(Hint("Arrastra para ordenar · acciones en cada capa"))
-        actions.addStretch(1)
-        self.add_layout(actions)
+            self.add_header_widget(button)
 
-        self._new_image = LabeledButton("image", "Firma o sello", self)
+        self._new_image = LabeledButton("image", tr("Firma o sello"), self)
         self._new_image.clicked.connect(self.add_image_requested.emit)
-        self._new_text = LabeledButton("text", "Texto o fecha", self)
+        self._new_text = LabeledButton("text", tr("Texto o fecha"), self)
         self._new_text.clicked.connect(self.add_text_requested.emit)
         buttons = QHBoxLayout()
         buttons.setSpacing(Space.XS)
@@ -147,14 +132,16 @@ class ElementsPanel(Card):
         # El orden de dibujado pone el último encima; en la lista resulta más
         # natural ver la capa de arriba en la primera fila.
         for element in reversed(list(elements)):
-            item = QListWidgetItem(element.name or "Elemento")
+            item = QListWidgetItem(element.name or tr("Elemento"))
             item.setData(ID_ROLE, element.id)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable
                           | Qt.ItemFlag.ItemIsEditable)
             item.setCheckState(Qt.CheckState.Checked if element.enabled
                                else Qt.CheckState.Unchecked)
-            item.setToolTip(f"{element.name}\n{element.describe()}\n"
-                            f"{element.pages.describe()}")
+            page = tr(element.pages.scope.label)
+            if element.pages.scope is PageScope.SPECIFIC:
+                page = tr("Página {0}", element.pages.page_number)
+            item.setToolTip(f"{element.name}\n{element.describe()}\n{page}")
             ratio = self.devicePixelRatioF() or 1.0
             colour = theme.active_palette().text_muted
             name = "image" if element.kind is ElementKind.IMAGE else "text"
@@ -165,7 +152,9 @@ class ElementsPanel(Card):
         if selected_id is None and self.list.count():
             self.list.setCurrentRow(0)
         self._loading = False
-        self._empty_hint.setVisible(self.list.count() == 0)
+        self.list.setFixedHeight(min(4, max(1, self.list.count())) * 36 + 4)
+        self._up.setVisible(self.list.count() > 1)
+        self._down.setVisible(self.list.count() > 1)
         self.list.setVisible(self.list.count() > 0)
         self._refresh_buttons()
 
@@ -196,9 +185,10 @@ class ElementsPanel(Card):
         element_id = item.data(ID_ROLE)
         if not element_id:
             return
+        # La primera señal puede reconstruir la lista y destruir el item.
+        text = item.text().strip()
         self.element_toggled.emit(element_id,
                                   item.checkState() == Qt.CheckState.Checked)
-        text = item.text().strip()
         if text:
             self.rename_requested.emit(element_id, text)
 

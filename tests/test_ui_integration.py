@@ -17,7 +17,6 @@ from __future__ import annotations
 import os
 import threading
 import time
-from pathlib import Path
 
 import pytest
 
@@ -30,11 +29,11 @@ from PySide6.QtCore import QThreadPool                          # noqa: E402
 from PySide6.QtWidgets import QApplication                      # noqa: E402
 
 from stamper.core.batch import ItemStatus                        # noqa: E402
-from stamper.core.models import (Anchor, ImageElement, PositionMode,   # noqa: E402
-                                 BatchPlacementMode, TextElement)
+from stamper.core.models import (Anchor, PositionMode,   # noqa: E402
+                                 BatchPlacementMode)
 from stamper.core.pages import PageScope, PageSelection          # noqa: E402
 from stamper.core.placement import PlacementEngine               # noqa: E402
-from stamper.core.units import Unit, mm_to_pt, pt_to_mm          # noqa: E402
+from stamper.core.units import Unit, mm_to_pt          # noqa: E402
 from stamper.services import paths as app_paths                  # noqa: E402
 
 from conftest import make_marker, make_pdf                       # noqa: E402
@@ -327,7 +326,6 @@ def test_inspector_shows_measurements_in_millimetres(qapp, window, workspace):
 
 
 def test_anchor_mode_shows_the_right_margin_labels(qapp, window, workspace):
-    from stamper.core.placement import PlacementEngine as PE
     controller = window.controller
     stamps = controller.add_stamp_files([str(workspace["marker"])])
     controller.apply_stamp(stamps[0])
@@ -725,7 +723,7 @@ def test_stamp_is_only_drawn_on_the_page_it_applies_to(qapp, window, workspace):
     Los documentos de prueba tienen 2 páginas. Con el elemento en la primera, la
     segunda página debe verse limpia.
     """
-    from stamper.core.pages import PageScope, PageSelection
+    from stamper.core.pages import PageScope
 
     controller = window.controller
     controller.add_paths([str(workspace["documents"][0])])
@@ -759,7 +757,7 @@ def test_stamp_is_only_drawn_on_the_page_it_applies_to(qapp, window, workspace):
 
 
 def test_last_page_scope_shows_the_stamp_on_the_last_page(qapp, window, workspace):
-    from stamper.core.pages import PageScope, PageSelection
+    from stamper.core.pages import PageScope
 
     controller = window.controller
     controller.add_paths([str(workspace["documents"][0])])
@@ -786,7 +784,7 @@ def test_last_page_scope_shows_the_stamp_on_the_last_page(qapp, window, workspac
 def test_two_elements_on_different_pages_each_show_on_theirs(qapp, window,
                                                              workspace):
     """La forma de firmar en varias páginas es añadir varios elementos."""
-    from stamper.core.pages import PageScope, PageSelection
+    from stamper.core.pages import PageScope
 
     controller = window.controller
     controller.add_paths([str(workspace["documents"][0])])
@@ -826,7 +824,7 @@ def test_two_elements_on_different_pages_each_show_on_theirs(qapp, window,
 def test_batch_only_stamps_the_chosen_page(qapp, window, workspace):
     """Lo que promete la previsualización es lo que hace el lote."""
     import pymupdf
-    from stamper.core.pages import PageScope, PageSelection
+    from stamper.core.pages import PageScope
 
     controller = window.controller
     controller.add_paths([str(workspace["documents"][0])])
@@ -940,7 +938,7 @@ def test_library_double_click_places_stamp_on_visible_page(qapp, window,
     wait_for(qapp, lambda: controller.documents.usable_paths())
     window.documents_panel.select_row(0)
     controller.set_page_index(1)
-    stamps = controller.add_stamp_files([str(workspace["marker"])])
+    controller.add_stamp_files([str(workspace["marker"])])
     pump(qapp)
 
     item = window.stamps_panel.list.item(0)
@@ -1121,9 +1119,498 @@ def test_macos_icon_uses_the_system_visual_margin(qapp):
     from build.make_icon import render
     from stamper.ui.icons import MACOS_APP_ICON_INSET_RATIO
 
-    image = render(256, canvas_inset_ratio=MACOS_APP_ICON_INSET_RATIO)
+    image = render(1024, canvas_inset_ratio=MACOS_APP_ICON_INSET_RATIO)
     bounds = image.getchannel("A").getbbox()
     assert bounds is not None
     coverage = (bounds[2] - bounds[0]) / image.width
-    assert MACOS_APP_ICON_INSET_RATIO == pytest.approx(0.09)
-    assert coverage == pytest.approx(0.82, abs=0.01)
+    assert coverage == pytest.approx(824 / 1024, abs=1 / 1024)
+    assert bounds == (100, 100, 924, 924)
+
+
+def test_language_switch_preserves_work_and_undo(qapp, window, workspace):
+    from stamper.services.settings_store import SettingsStore
+
+    controller = window.controller
+    controller.add_paths(workspace["documents"])
+    assert wait_for(qapp, lambda: controller.documents.usable_count == 4)
+    window.documents_panel.select_row(2)
+    layer = controller.add_text_element()
+    controller.update_text(layer.id, "Mi texto {date}")
+    controller.set_page_index(1)
+    window.page_view.set_zoom(1.45)
+    window.output_panel.set_collapsed(False)
+    original = controller.current_template().to_dict()
+    for lang, label in (("en", "Sign and export 4 PDFs"),
+                        ("pt", "Assinar e exportar 4 PDFs"),
+                        ("es", "Firmar y exportar 4 PDFs")):
+        window.language_combo.setCurrentIndex(window.language_combo.findData(lang))
+        pump(qapp, rounds=4)
+        assert window.process_button.text() == label
+        assert SettingsStore().language == lang
+        assert controller.entry.path == workspace["documents"][2]
+        assert window.documents_panel.current_entry() is controller.entry
+        assert window.page_view.page_index == 1
+        assert window.page_view.zoom == pytest.approx(1.45)
+        assert not window.output_panel.is_collapsed()
+        assert window.inspector_panel._text_edit.toPlainText() == "Mi texto {date}"
+        assert controller.selected_id == layer.id
+        assert controller.current_template().to_dict()["elements"] == original["elements"]
+    window.undo_button.click()
+    assert controller.selected.text == "Firmado el {date}"
+    window.redo_button.click()
+    assert controller.selected.text == "Mi texto {date}"
+
+
+def test_tutorial_is_non_modal_and_navigable(qapp, window):
+    from stamper.ui.tutorial import TOPICS
+    from stamper.ui.translations import TRANSLATIONS
+    from string import Formatter
+
+    assert len(window.tutorial_menu.actions()) == len(TOPICS)
+    for index, (name, instructions) in enumerate(TOPICS):
+        assert name in TRANSLATIONS
+        assert all(text in TRANSLATIONS for text in instructions)
+        window.tutorial_menu.actions()[index].trigger()
+        assert window._tutorial.isVisible()
+        assert not window._tutorial.isModal()
+        assert window._tutorial.title.text() == name
+        assert all(label.text() for label in window._tutorial.steps)
+    window._tutorial.back.click()
+    assert window._tutorial.topics.currentRow() == len(TOPICS) - 2
+    window._tutorial.next.click()
+    window._tutorial.next.click()
+    assert not window._tutorial.isVisible()
+
+    def placeholders(text):
+        return sorted(field for _, field, _, _ in Formatter().parse(text) if field)
+
+    for source, translations in TRANSLATIONS.items():
+        assert len(translations) == 2
+        for translation in translations:
+            assert translation
+            assert placeholders(translation) == placeholders(source), source
+
+
+def test_clear_during_import_ignores_late_results(qapp, window, workspace, monkeypatch):
+    controller = window.controller
+    release = threading.Event()
+    started = threading.Event()
+    original = controller.engine.iter_collect_pdfs
+
+    def slow_iter(paths, **kwargs):
+        started.set()
+        release.wait(5)
+        yield from original(paths, **kwargs)
+
+    monkeypatch.setattr(controller.engine, "iter_collect_pdfs", slow_iter)
+    controller.add_paths_async([workspace["sources"]])
+    assert started.wait(2)
+    try:
+        assert window.documents_panel._clear_button.isEnabled()
+        window.documents_panel._clear_button.click()
+        assert not window.documents_panel._discovery_active
+    finally:
+        release.set()
+    pump(qapp)
+    assert not controller.documents.rowCount()
+    assert not controller.documents.pending_count
+
+
+def test_cannot_export_partial_batch(qapp, window, workspace, monkeypatch):
+    controller = window.controller
+    controller.add_text_element()
+    controller.add_paths(workspace["documents"][:1])
+    assert wait_for(qapp, lambda: window.process_button.isEnabled())
+    release = threading.Event()
+    original = controller.engine.inspect
+
+    def delayed(path):
+        release.wait(5)
+        return original(path)
+
+    monkeypatch.setattr(controller.engine, "inspect", delayed)
+    controller.add_paths(workspace["documents"][1:])
+    try:
+        assert not window.process_button.isEnabled()
+        assert not controller.start_batch()
+    finally:
+        release.set()
+    assert wait_for(qapp, lambda: window.process_button.isEnabled())
+    assert controller.documents.usable_count == 4
+    assert controller.documents.total_pages() == 8
+    controller.documents.remove_rows([0, 2])
+    assert controller.documents.total_pages() == 4
+    assert controller.documents.row_of(workspace["documents"][3]) == 1
+    assert controller.documents.usable_count == 2
+
+
+def test_slow_output_check_and_close_do_not_block(qapp, window, workspace, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from stamper.core.batch import BatchProcessor
+
+    c = window.controller
+    c.add_paths(workspace["documents"])
+    assert wait_for(qapp, lambda: c.documents.usable_count == 4)
+    c.add_text_element()
+    c.set_output_folder(str(workspace["output"]))
+    started, release = threading.Event(), threading.Event()
+
+    def slow_check(self, sources):
+        started.set()
+        release.wait(5)
+        return []
+
+    monkeypatch.setattr(BatchProcessor, "validate", slow_check)
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Close)
+    monkeypatch.setattr(window, "_confirm_close_with_unsaved_changes", lambda: True)
+    try:
+        before = time.monotonic()
+        assert c.start_batch()
+        assert started.wait(2)
+        assert not window.close()
+        assert time.monotonic() - before < 2.5
+        assert c.batch_running
+        assert window.isVisible()
+    finally:
+        release.set()
+    assert wait_for(qapp, lambda: not window.isVisible())
+    assert not c.batch_running
+    assert not list(workspace["output"].glob("*.pdf"))
+
+
+def test_superseded_previews_do_not_queue_rasters(qapp, window, workspace, monkeypatch):
+    c = window.controller
+    c.add_paths(workspace["documents"][:1])
+    assert wait_for(qapp, lambda: c.documents.usable_count == 1)
+    started, release = threading.Event(), threading.Event()
+    calls = []
+    original = c.engine.render_page
+
+    def delayed(*args):
+        calls.append(args[1])
+        started.set()
+        release.wait(5)
+        return original(*args)
+
+    monkeypatch.setattr(c.engine, "render_page", delayed)
+    try:
+        window.page_view.request_render(immediate=True)
+        assert started.wait(2)
+        for i in range(25):
+            c.set_page_index((i + 1) % 2)
+    finally:
+        release.set()
+    assert wait_for(qapp, lambda: not c.pdf_pool.activeThreadCount())
+    pump(qapp, rounds=5)
+    assert calls[-1] == 1
+    assert len(calls) <= 3
+    assert not window.page_view.page_scene.page_item.pixmap().isNull()
+
+
+def test_combo_changes_can_be_saved_and_exported(qapp, window, workspace):
+    """Qt entrega cadenas en currentData incluso si addItem recibió un Enum."""
+    from types import SimpleNamespace
+    from stamper.core.models import ConflictPolicy, FontFamily
+    from stamper.core.pages import MissingPagePolicy
+    from stamper.ui.dialogs import SettingsDialog
+
+    c = window.controller
+    c.add_paths(workspace["documents"][:1])
+    assert wait_for(qapp, lambda: c.documents.usable_count == 1)
+    c.add_text_element()
+    window.inspector_panel._family.setCurrentIndex(1)
+    assert c.selected.family is FontFamily.SERIF
+    window.inspector_panel._bold.click()
+    assert c.selected.bold
+
+    dialog = SettingsDialog(c.settings, c.log, window,
+                            credentials=SimpleNamespace(available=False))
+    dialog.unit_changed.connect(window._apply_unit)
+    dialog._unit.setCurrentIndex(dialog._unit.findData(Unit.CM.value))
+    assert c.unit is Unit.CM
+    assert "cm" in window.inspector_panel._width.suffix()
+    dialog.close()
+
+    window.pages_panel._scope._group.button(2).click()
+    window.pages_panel._number.setValue(5)
+    window.pages_panel._policy.setCurrentIndex(1)
+    assert c.missing_page_policy is MissingPagePolicy.USE_LAST_PAGE
+    assert c.selected.pages.page_number == 5
+
+    c.set_output_folder(workspace["output"])
+    window.output_panel._conflict.setCurrentIndex(1)
+    assert c.output.conflict is ConflictPolicy.SKIP
+    assert c.save_template("Exportación")
+    assert c.start_batch()
+    assert wait_for(qapp, lambda: not c.batch_running)
+    assert len(list(workspace["output"].glob("*.pdf"))) == 1
+
+
+def test_image_preview_runs_off_ui_thread(qapp, window, workspace, monkeypatch):
+    from stamper.ui import workers
+    controller = window.controller
+    stamp = controller.add_stamp_files([workspace["marker"]])[0]
+    started, release = threading.Event(), threading.Event()
+    operation = workers.remove_white_background
+
+    def slow_preview(*args):
+        started.set()
+        release.wait(5)
+        return operation(*args)
+
+    monkeypatch.setattr(workers, "remove_white_background", slow_preview)
+    try:
+        start = time.monotonic()
+        element = controller.apply_stamp(stamp)
+        assert started.wait(2)
+        assert time.monotonic() - start < 2.5
+        window._open_tutorial()
+        assert window._tutorial.isVisible()
+        window._tutorial.close()
+    finally:
+        release.set()
+    assert wait_for(qapp, lambda: element.id in window._images)
+    assert not window._images[element.id][1].isNull()
+
+
+def test_preview_scale_is_bounded_even_for_oversized_pages():
+    from types import SimpleNamespace
+    from stamper.core.pdf_engine import PDFEngine
+    page = SimpleNamespace(rect=SimpleNamespace(width=1_000_000, height=800_000))
+    scale = PDFEngine._preview_scale(page, 8, 16_000_000)
+    assert page.rect.width * page.rect.height * scale ** 2 <= 16_000_001
+
+
+def test_slider_drag_and_keyboard_changes_are_undoable(qapp, window, workspace):
+    c = window.controller
+    c.add_paths(workspace["documents"][:1])
+    assert wait_for(qapp, lambda: c.documents.usable_count == 1)
+    layer = c.add_text_element()
+    original = layer.placement.opacity
+    slider = window.inspector_panel._opacity.slider
+    slider.setSliderDown(True)
+    slider.setValue(60)
+    slider.setValue(45)
+    assert c.selected.placement.opacity == original
+    item = window.page_view.page_scene.item_for(layer.id)
+    assert item.element.placement.opacity == pytest.approx(0.45)
+    slider.setSliderDown(False)
+    assert c.selected.placement.opacity == pytest.approx(0.45)
+    c.undo_stack.undo()
+    assert c.selected.placement.opacity == original
+
+    window.inspector_panel._rotation.slider.setValue(25)
+    assert c.selected.placement.rotation == 25
+    c.undo_stack.undo()
+    assert c.selected.placement.rotation == 0
+
+
+def test_public_updates_are_optional_and_run_in_background(qapp, window, monkeypatch):
+    from stamper.ui.dialogs import SettingsDialog
+
+    c = window.controller
+    started, release = threading.Event(), threading.Event()
+
+    def delayed_check():
+        started.set()
+        release.wait(3)
+        return None
+
+    monkeypatch.setattr(c.updater, "check", delayed_check)
+    dialog = SettingsDialog(c.settings, c.log, window)
+    dialog.check_updates_requested.connect(lambda: c.check_for_updates(manual=True))
+    assert not c.check_for_updates()
+    assert not dialog._auto_updates.isChecked()
+    assert not hasattr(dialog, "_update_token")
+    try:
+        dialog.check_updates.click()
+        assert started.wait(1)
+        assert not c.check_for_updates(manual=True)
+        assert c._update_busy
+    finally:
+        release.set()
+    assert wait_for(qapp, lambda: not c._update_busy)
+    assert not c.settings.auto_updates
+
+
+def test_update_defers_if_user_started_work_during_restart_timer(window, workspace, monkeypatch):
+    from types import SimpleNamespace
+    window._pending_update = SimpleNamespace(info=SimpleNamespace(version="2.0.0"))
+    window.controller.add_paths(workspace["documents"])
+    monkeypatch.setattr(window.controller, "install_update", lambda *_: pytest.fail("restart"))
+    assert not window._install_pending_update()
+    window._pending_update = None
+
+
+def test_import_signatures_from_panel_and_export(qapp, window, workspace, monkeypatch):
+    from PySide6.QtCore import QTimer, Qt
+    from stamper.services import signature_import as si
+    from stamper.ui.signature_dialog import SignatureImportDialog
+
+    c = window.controller
+    c.add_paths(workspace["documents"][:1])
+    assert wait_for(qapp, lambda: c.documents.usable_count == 1)
+    monkeypatch.setattr(si, "local_sources", lambda **kwargs: [
+        ("Foxit", workspace["marker"]), ("Adobe", workspace["documents"][1])])
+    states = []
+
+    def choose():
+        dialog = QApplication.activeModalWidget()
+        if not isinstance(dialog, SignatureImportDialog):
+            return
+        if dialog._busy:
+            QTimer.singleShot(20, choose)
+            return
+        states.append((dialog.list.count(), dialog.confirm.isEnabled(), len(c.library)))
+        if dialog.list.count():
+            dialog.list.item(0).setCheckState(Qt.CheckState.Checked)
+            dialog.confirm.click()
+        else:
+            dialog.reject()
+
+    QTimer.singleShot(20, choose)
+    guard = QTimer(window)
+    guard.setSingleShot(True)
+    guard.timeout.connect(lambda: QApplication.activeModalWidget().reject()
+                          if QApplication.activeModalWidget() else None)
+    guard.start(8000)
+    window.stamps_panel.import_button.click()
+    guard.stop()
+    assert states == [(3, False, 0)]
+    assert len(c.library) == 1
+    stamp = c.library.stamps[0]
+    assert stamp.name == "Firma de Foxit" and stamp.exists()
+    assert window.stamps_panel.selected_id() == stamp.id
+    window.stamps_panel._on_item_activated(window.stamps_panel.list.item(0))
+    assert c.selected.stamp_id == stamp.id
+    c.set_output_folder(workspace["output"])
+    assert c.start_batch()
+    assert wait_for(qapp, lambda: not c.batch_running)
+    assert len(list(workspace["output"].glob("*.pdf"))) == 1
+
+
+def test_import_new_sheet_and_rescan(qapp, window, workspace, monkeypatch):
+    import pymupdf
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QFileDialog
+    from stamper.services import signature_import as si
+    from stamper.ui.signature_dialog import SignatureImportDialog
+
+    monkeypatch.setattr(si, "local_sources", lambda **kwargs: [])
+    target = workspace["output"] / "Mi firma.pdf"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(target), "PDF"))
+    c = window.controller
+    dialog = SignatureImportDialog(c.library, c.pdf_pool, window)
+    dialog.show()
+    assert wait_for(qapp, lambda: not dialog._busy)
+    assert not dialog.confirm.isEnabled()
+    dialog.blank.click()
+    assert wait_for(qapp, lambda: dialog.reread.isVisible())
+    with pymupdf.open(target) as doc:
+        doc[0].draw_line((30, 44), (200, 125), width=3)
+        doc.saveIncr()
+    original = target.read_bytes()
+    dialog.blank.click()
+    assert wait_for(qapp, lambda: not dialog._busy)
+    assert target.read_bytes() == original
+    dialog.reread.click()
+    assert wait_for(qapp, lambda: dialog.list.count() == 1)
+    assert not dialog.list.item(0).icon().isNull()
+    dialog.list.item(0).setCheckState(Qt.CheckState.Checked)
+    assert dialog.confirm.isEnabled()
+    dialog.reject()
+    assert not len(c.library)
+
+
+def test_signature_search_can_be_cancelled(qapp, window, monkeypatch):
+    from stamper.ui import signature_dialog
+    from stamper.services.signature_import import SearchResult
+
+    started = threading.Event()
+    release = threading.Event()
+    stopped = threading.Event()
+
+    def slow(*args, cancelled, **kwargs):
+        started.set()
+        release.wait(5)
+        if cancelled():
+            stopped.set()
+        return SearchResult()
+
+    monkeypatch.setattr(signature_dialog, "search_signatures", slow)
+    c = window.controller
+    dialog = signature_dialog.SignatureImportDialog(c.library, c.pdf_pool, window)
+    dialog.show()
+    try:
+        assert started.wait(1)
+        assert dialog.cancel.isEnabled()
+        dialog.reject()
+        dialog.deleteLater()
+    finally:
+        release.set()
+    assert wait_for(qapp, stopped.is_set)
+    assert not len(c.library)
+
+
+def test_signature_source_settings_survive_reopening(qapp, window, workspace, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+    from stamper.services.settings_store import SettingsStore, SignatureSources
+    from stamper.ui.signature_dialog import SignatureImportDialog, SignatureSourcesDialog
+
+    folder = workspace["output"]
+    ink = make_marker(folder / "firma.png")
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(folder))
+    controller = window.controller
+    settings = controller.settings
+    dialog = SignatureSourcesDialog(settings, window)
+    for check in dialog.checks.values():
+        check.setChecked(False)
+    dialog._choose()
+    dialog._choose()
+    assert dialog.folders.count() == 1
+    dialog.save.click()
+    assert SettingsStore().signature_sources == SignatureSources(frozenset(), (folder,))
+    importer = SignatureImportDialog(controller.library, controller.pdf_pool, window,
+                                     settings=SettingsStore())
+    importer.show()
+    assert wait_for(qapp, lambda: importer.list.count() == 1)
+    assert importer.list.item(0).toolTip() == str(ink)
+    assert not controller.library.stamps
+    importer.reject()
+    again = SignatureSourcesDialog(SettingsStore(), window)
+    assert all(not check.isChecked() for check in again.checks.values())
+    again.folders.setCurrentRow(0)
+    again.remove.click()
+    again.checks["Nitro"].setChecked(True)
+    again.save.click()
+    assert SettingsStore().signature_sources == SignatureSources(frozenset({"Nitro"}), ())
+    assert ink.is_file()
+
+
+def test_language_search_and_rtl_keep_canvas_coordinates(qapp, window):
+    from PySide6.QtCore import QTimer, Qt
+    from stamper.services.settings_store import SettingsStore
+    from stamper.ui.language_dialog import LanguageDialog
+
+    dialog = LanguageDialog("es", window)
+    for query, code in (("ingles", "en"), ("de", "de"), ("Basque", "eu"),
+                        ("chino tradicional", "zh-Hant"), ("فارسی", "fa"), ("zzzz", "")):
+        dialog.search.setText(query)
+        assert dialog.code == code
+        assert dialog.apply.isEnabled() == bool(code)
+    dialog.reject()
+
+    def choose():
+        picker = qapp.activeModalWidget()
+        picker.search.setText("arabe")
+        picker.apply.click()
+
+    QTimer.singleShot(20, choose)
+    window.language_combo.showPopup()
+    try:
+        assert SettingsStore().language == "ar"
+        assert window.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        assert window.page_view.layoutDirection() == Qt.LayoutDirection.LeftToRight
+    finally:
+        window.language_combo.setCurrentIndex(window.language_combo.findData("es"))
+    assert window.layoutDirection() == Qt.LayoutDirection.LeftToRight

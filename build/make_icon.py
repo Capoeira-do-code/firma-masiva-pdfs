@@ -20,6 +20,10 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -71,11 +75,11 @@ def main() -> int:
     OUTPUT.mkdir(parents=True, exist_ok=True)
     master = render(1024)
     master.save(OUTPUT / "icon.png")
-    print(f"  icon.png            1024x1024")
+    print("  icon.png            1024x1024")
 
     # Windows: un único .ico con todas las resoluciones.
     icons_for_ico = [render(size) for size in SIZES_ICO]
-    icons_for_ico[-1].save(OUTPUT / "icon.ico",
+    icons_for_ico[-1].save(OUTPUT / "icon.ico", append_images=icons_for_ico[:-1],
                            sizes=[(s, s) for s in SIZES_ICO])
     print(f"  icon.ico            {', '.join(str(s) for s in SIZES_ICO)}")
 

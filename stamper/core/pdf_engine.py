@@ -28,6 +28,7 @@ enlaces, metadatos y número de páginas se conservan intactos.
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 from contextlib import contextmanager
@@ -37,6 +38,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator, Sequence
 
 import pymupdf
+from PIL import Image
 
 from . import images as img_utils
 from .errors import (CorruptPdfError, EmptyPdfError, EncryptedPdfError, ImageLoadError,
@@ -226,8 +228,17 @@ class PDFEngine:
                                  only_page=page_index)
             return self._render(doc[page_index], scale)
 
+    @staticmethod
+    def _preview_scale(page: pymupdf.Page, scale: float, pixels: int) -> float:
+        """Limita memoria y lado máximo antes de pedir el mapa a MuPDF."""
+        width, height = page.rect.width, page.rect.height
+        if not (width > 0 and height > 0 and math.isfinite(width * height)):
+            raise PdfOpenError("La página no tiene un tamaño válido.")
+        return min(max(float(scale), 0.05), math.sqrt(pixels / (width * height)),
+                   16384 / max(width, height))
+
     def _render(self, page: pymupdf.Page, scale: float) -> RenderedPage:
-        safe_scale = max(float(scale), 0.05)
+        safe_scale = self._preview_scale(page, scale, 16_000_000)
         matrix = pymupdf.Matrix(safe_scale, safe_scale)
         try:
             pixmap = page.get_pixmap(matrix=matrix, alpha=False, annots=True)
@@ -242,6 +253,33 @@ class PDFEngine:
             scale=safe_scale,
             geometry=self.page_geometry(page),
         )
+
+    # ------------------------------------------------------------------
+    @staticmethod
+    def blank_signature_sheet() -> bytes:
+        """Hoja vacía para colocar una firma guardada en otro editor."""
+        with pymupdf.open() as doc:
+            doc.new_page(width=540, height=270)
+            return doc.tobytes()
+
+    @classmethod
+    def signature_pages(cls, path: Path, limit: int,
+                        cancelled: Callable[[], bool]) -> Iterator[tuple[int, Image.Image]]:
+        """Lee la parte visible de cada página de un archivo de firmas."""
+        with cls.open(path) as doc:
+            if not doc.is_pdf:
+                raise CorruptPdfError()
+            for index in range(min(limit, doc.page_count)):
+                if cancelled():
+                    return
+                page = doc[index]
+                scale = cls._preview_scale(page, 6, 4_000_000)
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale),
+                                      colorspace=pymupdf.csRGB, alpha=True, annots=True)
+                # MuPDF entrega RGB premultiplicado por el canal alfa.
+                image = Image.frombytes("RGBa", (pix.width, pix.height), pix.samples)
+                del pix
+                yield index + 1, image.convert("RGBA")
 
     # ------------------------------------------------------------------
     # Texto: medidas y baldosa vectorial
@@ -377,7 +415,7 @@ class PDFEngine:
         tile, _, _ = self.build_text_tile(opaque, context)
         try:
             page = tile[0]
-            scale = max(dpi, 36.0) / 72.0
+            scale = self._preview_scale(page, max(dpi, 36.0) / 72.0, 4_000_000)
             pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=True)
             return RenderedPage(
                 samples=pixmap.samples,

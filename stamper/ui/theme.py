@@ -58,13 +58,13 @@ class Palette:
 
 LIGHT = Palette(
     name="light", dark=False,
-    window="#FBFBFC", surface="#FFFFFF", surface_alt="#F4F4F6",
-    elevated="#FFFFFF", border="#E3E3E8", border_strong="#C9C9D2",
-    text="#17171B", text_muted="#6B6B76", text_faint="#9A9AA5",
-    accent="#4F46E5", accent_hover="#4338CA", accent_pressed="#3730A3",
-    accent_text="#FFFFFF", accent_soft="#EEEDFD",
+    window="#F4F6FB", surface="#FFFFFF", surface_alt="#F3F5FA",
+    elevated="#FFFFFF", border="#DFE4EE", border_strong="#BAC4D7",
+    text="#1C243D", text_muted="#515E77", text_faint="#66728B",
+    accent="#5146D9", accent_hover="#4338CA", accent_pressed="#3730A3",
+    accent_text="#FFFFFF", accent_soft="#EFEEFF",
     success="#15803D", warning="#B45309", danger="#DC2626",
-    canvas="#E8E8ED", page_shadow="#00000024",
+    canvas="#E7EBF4", page_shadow="#00000024",
     guide="#F0308A", handle="#4F46E5", selection="#4F46E5",
 )
 
@@ -72,8 +72,8 @@ DARK = Palette(
     name="dark", dark=True,
     window="#15151A", surface="#1C1C22", surface_alt="#23232B",
     elevated="#26262E", border="#2F2F39", border_strong="#464654",
-    text="#F2F2F5", text_muted="#A2A2AF", text_faint="#71717F",
-    accent="#6366F1", accent_hover="#7A7CF5", accent_pressed="#4F46E5",
+    text="#F2F2F5", text_muted="#C5C6D7", text_faint="#A4A7BC",
+    accent="#6259DD", accent_hover="#7068E6", accent_pressed="#4F46E5",
     accent_text="#FFFFFF", accent_soft="#2A2A45",
     success="#4ADE80", warning="#FBBF24", danger="#F87171",
     canvas="#0E0E12", page_shadow="#00000066",
@@ -170,7 +170,7 @@ def with_alpha(value: str, alpha: float) -> QColor:
 # ---------------------------------------------------------------------------
 # Hoja de estilos
 # ---------------------------------------------------------------------------
-def _checkmark_url(p: Palette) -> str:
+def _indicator_url(p: Palette, name: str) -> str:
     """Ruta del SVG de la marca de verificación, para usarla desde el QSS.
 
     El QSS solo acepta ``url()`` con archivos, no datos en línea, así que la
@@ -181,13 +181,16 @@ def _checkmark_url(p: Palette) -> str:
     from ..services import paths
     try:
         folder = paths.ensure(paths.cache_dir())
-        target = folder / f"check-{p.name}.svg"
+        target = folder / f"{name}-{p.name}.svg"
         source = (
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" '
             f'fill="none" stroke="{p.accent_text}" stroke-width="2.4" '
             'stroke-linecap="round" stroke-linejoin="round">'
             '<polyline points="3.2 8.4 6.4 11.6 12.8 4.8"/></svg>'
         )
+        if name != "check":
+            from .icons import svg_source
+            source = svg_source(name, p.text_muted, stroke_width=2.4)
         if not target.exists() or target.read_text(encoding="utf-8") != source:
             target.write_text(source, encoding="utf-8")
         return target.as_posix()
@@ -197,7 +200,9 @@ def _checkmark_url(p: Palette) -> str:
 
 def build_stylesheet(p: Palette) -> str:
     """Genera el QSS completo a partir de la paleta."""
-    check_url = _checkmark_url(p)
+    up = _indicator_url(p, "chevron-up")
+    down = _indicator_url(p, "chevron-down")
+    check_url = _indicator_url(p, "check")
     check_image = f"image: url({check_url});" if check_url else ""
     return f"""
 /* ---------- base ---------- */
@@ -228,7 +233,7 @@ QFrame#Sidebar {{
     border-right: 1px solid {p.border};
 }}
 QFrame#Inspector {{
-    background: {p.surface};
+    background: {p.window};
     border: none;
     border-left: 1px solid {p.border};
 }}
@@ -261,9 +266,9 @@ QFrame#StatusStrip {{
 /* ---------- textos ---------- */
 QLabel#SectionTitle {{
     color: {p.text_muted};
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 700;
-    letter-spacing: 1px;
+    letter-spacing: 0.8px;
 }}
 QLabel#Title {{
     color: {p.text};
@@ -275,8 +280,8 @@ QLabel#Subtitle {{
     font-size: 12px;
 }}
 QLabel#Hint {{
-    color: {p.text_faint};
-    font-size: 11px;
+    color: {p.text_muted};
+    font-size: 12px;
 }}
 QLabel#FieldLabel {{
     color: {p.text_muted};
@@ -293,7 +298,7 @@ QPushButton {{
     color: {p.text};
     border: 1px solid {p.border};
     border-radius: {Radius.MD}px;
-    padding: 7px 14px;
+    padding: 8px 11px;
     font-size: 12px;
     font-weight: 500;
 }}
@@ -341,8 +346,8 @@ QPushButton#IconButton:checked {{ background: {p.accent_soft}; }}
 QPushButton#Chip {{
     background: {p.surface_alt};
     border: 1px solid {p.border};
-    border-radius: {Radius.PILL}px;
-    padding: 5px 12px;
+    border-radius: {Radius.SM}px;
+    padding: 5px 8px;
     font-size: 11px;
     color: {p.text_muted};
 }}
@@ -380,22 +385,15 @@ QSpinBox::down-button, QDoubleSpinBox::down-button {{
     border: none;
 }}
 QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
-    image: none; width: 0; height: 0;
-    border-left: 3px solid transparent; border-right: 3px solid transparent;
-    border-bottom: 4px solid {p.text_muted};
+    image: url("{up}"); width: 12px; height: 12px;
 }}
 QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
-    image: none; width: 0; height: 0;
-    border-left: 3px solid transparent; border-right: 3px solid transparent;
-    border-top: 4px solid {p.text_muted};
+    image: url("{down}"); width: 12px; height: 12px;
 }}
 
-QComboBox::drop-down {{ border: none; width: 20px; }}
+QComboBox::drop-down {{ border: none; width: 22px; }}
 QComboBox::down-arrow {{
-    image: none; width: 0; height: 0;
-    border-left: 4px solid transparent; border-right: 4px solid transparent;
-    border-top: 5px solid {p.text_muted};
-    margin-right: 6px;
+    image: url("{down}"); width: 14px; height: 14px;
 }}
 QComboBox QAbstractItemView {{
     background: {p.elevated};
@@ -566,12 +564,25 @@ QGraphicsView#PageView {{
     background: {p.canvas};
     border: none;
 }}
+QLabel#HeroTitle {{ font-size: 23px; font-weight: 700; }}
+QLabel#Step {{
+    background: {p.accent_soft}; color: {p.handle};
+    border-radius: 7px; padding: 6px 10px; font-size: 12px; font-weight: 600;
+}}
+QLabel#Count {{
+    background: {p.accent_soft}; color: {p.handle};
+    border-radius: 9px; font-size: 12px; font-weight: 600; padding: 2px 7px;
+}}
+QPushButton#Tutorial {{ color: {p.handle}; background: {p.accent_soft}; border: none; }}
+QPushButton#Tutorial:hover {{ border: 1px solid {p.handle}; }}
+QPushButton#Tutorial::menu-indicator {{ width: 0; }}
+QPushButton:focus, QComboBox:focus {{ border: 1px solid {p.handle}; }}
 QWidget#DropZone {{
-    background: {p.surface_alt};
-    border: 2px dashed {p.border_strong};
+    background: {p.surface};
+    border: 1px dashed {p.border_strong};
     border-radius: {Radius.LG}px;
 }}
-QWidget#DropZone[active="true"] {{
+QWidget#DropZone:hover, QWidget#DropZone[active="true"] {{
     border-color: {p.accent};
     background: {p.accent_soft};
 }}

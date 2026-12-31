@@ -15,10 +15,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFrame, QHBoxLayout
                                QLabel, QListView, QMenu, QStackedWidget,
                                QVBoxLayout, QWidget)
 
+from ..i18n import tr
 from ...core.batch import ItemStatus
 from ..documents_model import DocumentDelegate, DocumentEntry, DocumentsModel
 from ..theme import Space
-from ..widgets import (DropZone, IconButton, LabeledButton, SectionTitle,
+from ..widgets import (Hint, IconButton, LabeledButton, SectionTitle,
                        Separator)
 
 
@@ -50,12 +51,12 @@ class DocumentsPanel(QFrame):
         # --- cabecera -------------------------------------------------
         header = QHBoxLayout()
         header.setSpacing(Space.SM)
-        header.addWidget(SectionTitle("Documentos"))
+        header.addWidget(SectionTitle(tr("Documentos")))
         header.addStretch(1)
         self._count_label = QLabel("0")
-        self._count_label.setObjectName("Hint")
+        self._count_label.setObjectName("Count")
         header.addWidget(self._count_label)
-        self._clear_button = IconButton("trash", "Vaciar la lista", self,
+        self._clear_button = IconButton("trash", tr("Vaciar la lista"), self,
                                        button_size=26, size=15)
         self._clear_button.clicked.connect(self._confirm_clear)
         header.addWidget(self._clear_button)
@@ -65,10 +66,10 @@ class DocumentsPanel(QFrame):
         actions = QHBoxLayout()
         actions.setSpacing(Space.XS)
         self._add_files = LabeledButton("plus", "PDFs", self)
-        self._add_files.setToolTip("Añadir archivos PDF (Ctrl+O)")
+        self._add_files.setToolTip(tr("Añadir archivos PDF (Ctrl+O)"))
         self._add_files.clicked.connect(self.add_files_requested.emit)
-        self._add_folder = LabeledButton("folder-plus", "Carpeta", self)
-        self._add_folder.setToolTip("Añadir todos los PDFs de una carpeta")
+        self._add_folder = LabeledButton("folder-plus", tr("Carpeta"), self)
+        self._add_folder.setToolTip(tr("Añadir todos los PDFs de una carpeta"))
         self._add_folder.clicked.connect(self.add_folder_requested.emit)
         actions.addWidget(self._add_files, 1)
         actions.addWidget(self._add_folder, 1)
@@ -77,16 +78,13 @@ class DocumentsPanel(QFrame):
         # --- lista o estado vacío -------------------------------------
         self._stack = QStackedWidget(self)
 
-        self._empty = DropZone("file", "Arrastra aquí tus PDFs",
-                               "o pulsa para elegirlos", accepts=(".pdf",))
-        self._empty.clicked.connect(self.add_files_requested.emit)
-        self._empty.files_dropped.connect(self.paths_dropped.emit)
         empty_holder = QWidget()
         empty_layout = QVBoxLayout(empty_holder)
-        empty_layout.setContentsMargins(0, 0, 0, 0)
+        empty_layout.setContentsMargins(Space.SM, Space.XL, Space.SM, 0)
+        empty_hint = Hint(tr("Aquí verás los archivos del lote y el estado de cada uno."))
+        empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_layout.addWidget(empty_hint)
         empty_layout.addStretch(1)
-        empty_layout.addWidget(self._empty)
-        empty_layout.addStretch(2)
         self._stack.addWidget(empty_holder)
 
         self.list_view = QListView(self)
@@ -95,6 +93,8 @@ class DocumentsPanel(QFrame):
         self.list_view.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection)
         self.list_view.setUniformItemSizes(True)
+        self.list_view.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list_view.setMouseTracking(True)
         self.list_view.setVerticalScrollMode(
             QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -106,19 +106,20 @@ class DocumentsPanel(QFrame):
 
         # --- pie ------------------------------------------------------
         layout.addWidget(Separator())
-        self._subfolders = QCheckBox("Incluir subcarpetas", self)
+        self._subfolders = QCheckBox(tr("Incluir subcarpetas"), self)
         self._subfolders.setToolTip(
-            "Al añadir una carpeta, buscar también dentro de sus subcarpetas")
+            tr("Al añadir una carpeta, buscar también dentro de sus subcarpetas"))
         self._subfolders.setChecked(True)
         self._subfolders.toggled.connect(self.subfolders_toggled.emit)
         layout.addWidget(self._subfolders)
 
         self._summary = QLabel()
+        self._summary.setWordWrap(True)
         self._summary.setObjectName("Hint")
         layout.addWidget(self._summary)
 
         # --- atajos ---------------------------------------------------
-        remove_action = QAction("Quitar de la lista", self)
+        remove_action = QAction(tr("Quitar de la lista"), self)
         remove_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Delete))
         remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         remove_action.triggered.connect(self.remove_selected)
@@ -142,8 +143,8 @@ class DocumentsPanel(QFrame):
         return self._subfolders.isChecked()
 
     def _on_count_changed(self, count: int) -> None:
-        self._count_label.setText(str(count) if count else "")
-        self._clear_button.setEnabled(count > 0)
+        self._count_label.setText(str(count))
+        self._clear_button.setEnabled(count > 0 or self._discovery_active)
         self._stack.setCurrentIndex(1 if count else 0)
         self._refresh_summary()
         if count and not self.list_view.selectionModel().hasSelection():
@@ -157,22 +158,22 @@ class DocumentsPanel(QFrame):
         pages = self._model.total_pages()
         text = ""
         if count:
-            unit = "documento" if count == 1 else "documentos"
+            unit = tr("documento") if count == 1 else tr("documentos")
             text = f"{count} {unit}"
             if pages:
-                text += f"  ·  {pages} pag." if pages != 1 else "  ·  1 pag."
+                text += tr("  ·  {0} pag.", pages) if pages != 1 else tr("  ·  1 pag.")
         counts = self._model.status_counts()
         extras = []
         if counts[ItemStatus.DONE]:
-            extras.append(f"{counts[ItemStatus.DONE]} completados")
+            extras.append(tr("{0} completados", counts[ItemStatus.DONE]))
         if counts[ItemStatus.ERROR]:
-            extras.append(f"{counts[ItemStatus.ERROR]} con error")
+            extras.append(tr("{0} con error", counts[ItemStatus.ERROR]))
         if counts[ItemStatus.SKIPPED]:
-            extras.append(f"{counts[ItemStatus.SKIPPED]} omitidos")
+            extras.append(tr("{0} omitidos", counts[ItemStatus.SKIPPED]))
         if extras:
             text += "  ·  " + ", ".join(extras)
         if self._discovery_active:
-            scanning = f"Buscando… {self._discovery_folders} carpetas"
+            scanning = tr("Buscando… {0} carpetas", self._discovery_folders)
             if self._discovery_found:
                 scanning += f" · {self._discovery_found} PDF"
             text += ("\n" if text else "") + scanning
@@ -184,7 +185,8 @@ class DocumentsPanel(QFrame):
         self._discovery_active = bool(active)
         self._discovery_found = max(int(found), 0)
         self._discovery_folders = max(int(folders), 0)
-        self._summary.setWordWrap(self._discovery_active)
+        self._clear_button.setEnabled(active or self._model.rowCount() > 0)
+        self._summary.setWordWrap(True)
         self._refresh_summary()
 
     # ------------------------------------------------------------------
@@ -197,6 +199,16 @@ class DocumentsPanel(QFrame):
         self.list_view.selectionModel().setCurrentIndex(
             index, QItemSelectionModel.SelectionFlag.ClearAndSelect)
         self.list_view.scrollTo(index, QAbstractItemView.ScrollHint.EnsureVisible)
+
+    def restore_selection(self, rows: list[int], current: DocumentEntry | None) -> None:
+        selection = self.list_view.selectionModel()
+        selection.clear()
+        for row in rows:
+            selection.select(self._model.index(row, 0), QItemSelectionModel.SelectionFlag.Select)
+        if current:
+            index = self._model.index(self._model.row_of(current.path), 0)
+            selection.setCurrentIndex(index, QItemSelectionModel.SelectionFlag.NoUpdate)
+            self.list_view.scrollTo(index)
 
     def select_path(self, path: Path) -> None:
         row = self._model.row_of(path)
@@ -238,9 +250,8 @@ class DocumentsPanel(QFrame):
         if count >= 8:
             from PySide6.QtWidgets import QMessageBox
             answer = QMessageBox.question(
-                self, "Vaciar la lista",
-                f"Se quitarán {count} documentos de la lista.\n"
-                "Los archivos no se borran del disco.",
+                self, tr("Vaciar la lista"),
+                tr("Se quitarán {0} documentos de la lista.\nLos archivos no se borran del disco.", count),
                 QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Yes,
                 QMessageBox.StandardButton.Cancel)
             if answer != QMessageBox.StandardButton.Yes:
@@ -264,17 +275,17 @@ class DocumentsPanel(QFrame):
         rows = self.selected_rows() or [index.row()]
 
         menu = QMenu(self)
-        open_action = menu.addAction("Abrir el PDF original")
-        reveal_action = menu.addAction("Mostrar en la carpeta")
+        open_action = menu.addAction(tr("Abrir el PDF original"))
+        reveal_action = menu.addAction(tr("Mostrar en la carpeta"))
         result_action = None
         if entry.destination and Path(entry.destination).exists():
             menu.addSeparator()
-            result_action = menu.addAction("Abrir el PDF resultante")
+            result_action = menu.addAction(tr("Abrir el PDF resultante"))
         menu.addSeparator()
-        label = ("Quitar de la lista" if len(rows) == 1
-                 else f"Quitar {len(rows)} de la lista")
+        label = (tr("Quitar de la lista") if len(rows) == 1
+                 else tr("Quitar {0} de la lista", len(rows)))
         remove_action = menu.addAction(label)
-        keep_action = menu.addAction("Quitar todos los demás")
+        keep_action = menu.addAction(tr("Quitar todos los demás"))
 
         chosen = menu.exec(self.list_view.viewport().mapToGlobal(position))
         if chosen is None:

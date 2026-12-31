@@ -1,8 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 """Especificación de PyInstaller para Firma Masiva PDF.
 
-Sirve para Windows y para macOS: cambia lo que hace falta según la plataforma en
-la que se ejecuta. Se invoca desde ``build_windows.ps1`` o ``build_macos.sh``,
+Sirve para Windows, Linux y macOS: cambia lo que hace falta según la plataforma en
+la que se ejecuta. Lo usan los scripts de Windows, Linux y macOS,
 que preparan el icono y el entorno antes de llamar aquí.
 
 Se excluyen a mano muchos módulos de Qt porque el gancho de PySide6 incluye por
@@ -25,7 +25,7 @@ ONE_FILE = os.environ.get("STAMPER_ONEFILE", "") == "1"
 
 APP_NAME = "Firma Masiva PDF"
 EXE_NAME = "FirmaMasivaPDF"
-VERSION = "1.1.0"
+VERSION = "1.4.0"
 
 # --- módulos de Qt y de la biblioteca estándar que no se usan --------------
 EXCLUDES = [
@@ -101,7 +101,8 @@ analysis = Analysis(
     [str(ROOT / "main.py")],
     pathex=[str(ROOT)],
     binaries=[],
-    datas=[],
+    datas=[(str(ROOT / "THIRD_PARTY_NOTICES.md"), "."),
+           (str(ROOT / "stamper/ui/locales/*.json"), "stamper/ui/locales")],
     hiddenimports=[
         # PyMuPDF y Pillow se importan de forma dinamica en algunos puntos.
         "pymupdf", "PIL.Image", "PIL.ImageChops", "PIL.PngImagePlugin",
@@ -143,7 +144,7 @@ if ONE_FILE:
         console=False,          # aplicación de ventana: sin consola
         disable_windowed_traceback=False,
         argv_emulation=sys.platform == "darwin",
-        target_arch=None,       # se resuelve en el script de macOS
+        target_arch=os.getenv("STAMPER_ARCH"),       # se resuelve en el script de macOS
         codesign_identity=None,
         entitlements_file=None,
         icon=icon_path,
@@ -164,7 +165,7 @@ else:
         console=False,
         disable_windowed_traceback=False,
         argv_emulation=sys.platform == "darwin",
-        target_arch=None,
+        target_arch=os.getenv("STAMPER_ARCH"),
         codesign_identity=None,
         entitlements_file=None,
         icon=icon_path,

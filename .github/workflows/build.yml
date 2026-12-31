@@ -1,0 +1,54 @@
+name: Aplicaciones de escritorio
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./build/build_windows.ps1 -SkipTests
+          $app = Start-Process -FilePath './build/out/FirmaMasivaPDF/FirmaMasivaPDF.exe' -ArgumentList '--smoke-test' -PassThru
+          if (-not $app.WaitForExit(45000) -or $app.ExitCode -ne 0) { throw 'Error de arranque' }
+          if (-not (Test-Path 'build/out/*-windows-*.zip')) { throw 'Falta el paquete ZIP' }
+      - if: runner.os == 'Linux'
+        run: ./build/build_linux.sh --skip-tests
+      - if: runner.os == 'macOS'
+        run: |
+          ./build/build_macos.sh --skip-tests
+          "build/out/Firma Masiva PDF.app/Contents/MacOS/FirmaMasivaPDF" --smoke-test
+      - run: python build/check_release.py
+      - uses: actions/upload-artifact@v6
+        with:
+          name: FirmaMasivaPDF-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            build/out/*.zip
+            build/out/*.tar.gz
+            build/out/*.sha256

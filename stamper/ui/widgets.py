@@ -12,12 +12,13 @@ from typing import Sequence
 
 from PySide6.QtCore import (QEasingCurve, QPoint, QPropertyAnimation, QSize, Qt,
                             QTimer, Signal)
-from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPen
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractSpinBox, QButtonGroup, QDoubleSpinBox, QFrame, QGraphicsOpacityEffect,
                                QGridLayout, QHBoxLayout, QLabel,
                                QPushButton, QSizePolicy, QSlider, QVBoxLayout,
                                QWidget)
 
+from .i18n import tr
 from ..core.models import Anchor
 from ..core.units import Unit
 from . import icons, theme
@@ -97,7 +98,7 @@ class Card(QFrame):
         """
         if self._collapse_button is None:
             self._collapse_button = IconButton(
-                "chevron-down", "Comprimir esta sección", self,
+                "chevron-down", tr("Comprimir esta sección"), self,
                 button_size=24, size=13)
             self._collapse_button.clicked.connect(
                 lambda: self.set_collapsed(not self._collapsed))
@@ -105,7 +106,7 @@ class Card(QFrame):
             if self._header_widget is not None:
                 self._header_widget.setCursor(Qt.CursorShape.PointingHandCursor)
                 self._header_widget.setToolTip(
-                    "Haz clic para desplegar o comprimir esta sección")
+                    tr("Haz clic para desplegar o comprimir esta sección"))
                 self._header_widget.clicked.connect(
                     lambda: self.set_collapsed(not self._collapsed))
             if self.title_label is not None:
@@ -120,8 +121,8 @@ class Card(QFrame):
             self._collapse_button.set_icon_name(
                 "chevron-right" if self._collapsed else "chevron-down")
             self._collapse_button.setToolTip(
-                "Desplegar esta sección" if self._collapsed
-                else "Comprimir esta sección")
+                tr("Desplegar esta sección") if self._collapsed
+                else tr("Comprimir esta sección"))
 
     def is_collapsed(self) -> bool:
         return self._collapsed
@@ -210,6 +211,7 @@ class IconButton(QPushButton):
         self._icon_name = name
         self._icon_size = size
         self.setToolTip(tooltip)
+        self.setAccessibleName(tooltip)
         self.setCheckable(checkable)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedSize(button_size, button_size)
@@ -285,10 +287,6 @@ class ChipGroup(QWidget):
             button.setObjectName("Chip")
             button.setCheckable(True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
-            # El relleno del QSS no siempre entra en el sizeHint que calcula Qt,
-            # y el texto acaba recortado. Se fija el mínimo a mano.
-            metrics = button.fontMetrics()
-            button.setMinimumWidth(metrics.horizontalAdvance(label) + 30)
             self._group.addButton(button, position)
             self._values.append(value)
             if wrap_at > 0:
@@ -446,7 +444,7 @@ class AnchorGrid(QWidget):
         self.setFixedSize(side, side)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
-        self.setToolTip("Elige la esquina o el borde de referencia del sello")
+        self.setToolTip(tr("Elige la esquina o el borde de referencia del sello"))
 
     def anchor(self) -> Anchor:
         return self._anchor
@@ -537,6 +535,8 @@ class DropZone(QWidget):
                  compact: bool = False) -> None:
         super().__init__(parent)
         self.setObjectName("DropZone")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self._compact = compact
         self.setAcceptDrops(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setProperty("active", False)
@@ -547,7 +547,7 @@ class DropZone(QWidget):
         layout.setContentsMargins(Space.LG, Space.XL if not compact else Space.MD,
                                   Space.LG, Space.XL if not compact else Space.MD)
         layout.setSpacing(Space.SM)
-        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
         self._icon_label = QLabel()
         self._icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -556,10 +556,8 @@ class DropZone(QWidget):
         self._title = QLabel(title)
         self._title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._title.setWordWrap(True)
-        font = QFont()
-        font.setPointSizeF(font.pointSizeF() + (0.0 if compact else 1.0))
-        font.setWeight(QFont.Weight.DemiBold)
-        self._title.setFont(font)
+        self._title.setObjectName("Title" if compact else "HeroTitle")
+        self._title.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self._title)
 
         self._subtitle = Hint(subtitle)
@@ -567,13 +565,16 @@ class DropZone(QWidget):
         self._subtitle.setVisible(bool(subtitle))
         layout.addWidget(self._subtitle)
 
-        self.refresh_icon(28 if not compact else 20)
+        self.refresh_icon()
 
-    def refresh_icon(self, size: int = 28) -> None:
+    def refresh_icon(self) -> None:
         p = theme.active_palette()
         ratio = self.devicePixelRatioF() or 1.0
-        self._icon_label.setPixmap(
-            icons.pixmap(self._icon_name, p.text_faint, size, ratio, 1.7))
+        if self._compact:
+            pixmap = icons.pixmap(self._icon_name, p.handle, 22, ratio, 1.7)
+        else:
+            pixmap = icons.document_illustration(p, ratio)
+        self._icon_label.setPixmap(pixmap)
 
     def set_texts(self, title: str, subtitle: str = "") -> None:
         self._title.setText(title)

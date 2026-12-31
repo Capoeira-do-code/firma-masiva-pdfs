@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (QGraphicsItem, QGraphicsObject,
                                QGraphicsSceneHoverEvent, QGraphicsSceneMouseEvent,
                                QStyleOptionGraphicsItem)
 
+from .i18n import tr
 from ..core.geometry import PageGeometry, Rect
 from ..core.models import Element, Placement
 from ..core.placement import MIN_SIZE_PT, PlacementEngine
@@ -131,7 +132,7 @@ class ElementItem(QGraphicsObject):
         self._geometry = geometry
         self._natural_aspect = natural_aspect
         self._pixmap: QPixmap | None = None
-        self._placeholder = "Sin imagen"
+        self._placeholder = tr("Sin imagen")
         self._view_scale = 1.0
         self._grab = Grab.NONE
         self._hover = Grab.NONE

@@ -1,4 +1,4 @@
-"""Tests del canal de actualización privado para macOS."""
+"""Tests del canal de actualización público para macOS, Windows y Linux."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import json
 import plistlib
 import stat
 import zipfile
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -17,13 +16,10 @@ from stamper import APP_ID, APP_NAME
 from stamper.services import updater as updater_module
 from stamper.services.updater import (
     BUNDLE_IDENTIFIER,
-    TOKEN_ENV,
-    CredentialsError,
     GitHubUpdater,
     PackageError,
     PreparedUpdate,
     ReleaseAsset,
-    UpdateCredentials,
     UpdateError,
     UpdateInfo,
     is_newer_version,
@@ -78,7 +74,7 @@ def test_invalid_version_is_rejected():
         version_tuple("release-final")
 
 
-def test_check_selects_the_native_private_release_asset():
+def test_check_selects_the_native_public_release_asset():
     digest = "a" * 64
     payload = {
         "tag_name": "v1.2.0",
@@ -93,42 +89,46 @@ def test_check_selects_the_native_private_release_asset():
              "digest": f"sha256:{digest}"},
         ],
     }
-    latest = "https://api.github.com/repos/acme/private/releases/latest"
+    latest = "https://api.github.com/repos/acme/public/releases/latest"
     opener = FakeOpener({latest: json.dumps(payload).encode()})
     updater = GitHubUpdater(
-        "1.1.0", repository="acme/private", platform_name="darwin",
+        "1.1.0", repository="acme/public", platform_name="darwin",
         machine="arm64", opener=opener)
 
-    info = updater.check("secret-token")
+    info = updater.check()
 
     assert info is not None
     assert info.version == "1.2.0"
     assert info.package.api_url.endswith("/arm")
-    assert opener.requests[0].get_header("Authorization") == "Bearer secret-token"
+    assert opener.requests[0].get_header("Authorization") is None
     assert opener.requests[0].get_header("Accept") == "application/vnd.github+json"
 
 
 def test_check_does_not_offer_the_installed_version():
-    latest = "https://api.github.com/repos/acme/private/releases/latest"
+    latest = "https://api.github.com/repos/acme/public/releases/latest"
     payload = {"tag_name": "v1.1.0", "assets": []}
     updater = GitHubUpdater(
-        "1.1.0", repository="acme/private", platform_name="darwin",
+        "1.1.0", repository="acme/public", platform_name="darwin",
         machine="arm64",
         opener=FakeOpener({latest: json.dumps(payload).encode()}))
-    assert updater.check("secret-token") is None
+    assert updater.check() is None
 
 
-def test_check_requires_a_token():
-    updater = GitHubUpdater("1.0.0", platform_name="darwin")
-    with pytest.raises(CredentialsError):
-        updater.check("")
+@pytest.mark.parametrize("flag", ["draft", "prerelease"])
+def test_check_ignores_unpublished_releases(flag, tmp_path):
+    payload = {"tag_name": "v2.0.0", flag: True}
+    opener = FakeOpener({"https://api.github.com/repos/acme/public/releases/latest":
+                         json.dumps(payload).encode()})
+    updater = GitHubUpdater("1.0.0", repository="acme/public", cache_root=tmp_path,
+                            opener=opener)
+    assert updater.check() is None
 
 
 def test_expected_digest_accepts_github_digest_and_companion_file():
     digest = "b" * 64
     updater = GitHubUpdater("1.0.0", platform_name="darwin")
     assert updater._expected_digest(
-        release_info(digest=f"sha256:{digest}"), "token") == digest
+        release_info(digest=f"sha256:{digest}")) == digest
 
     info = release_info()
     checksum = ReleaseAsset(
@@ -137,7 +137,7 @@ def test_expected_digest_accepts_github_digest_and_companion_file():
         info.version, info.tag, info.title, info.notes, info.page_url,
         info.package, checksum)
     updater._download_bytes = lambda *_args: f"{digest}  file.zip\n".encode()
-    assert updater._expected_digest(info, "token") == digest
+    assert updater._expected_digest(info) == digest
 
 
 def test_download_rejects_a_wrong_checksum_and_removes_partial(tmp_path):
@@ -152,7 +152,7 @@ def test_download_rejects_a_wrong_checksum_and_removes_partial(tmp_path):
     destination = tmp_path / info.package.name
 
     with pytest.raises(PackageError, match="SHA-256"):
-        updater._download_package(info, "token", destination, "0" * 64)
+        updater._download_package(info, destination, "0" * 64)
 
     assert not destination.exists()
     assert not destination.with_suffix(".zip.part").exists()
@@ -170,7 +170,7 @@ def test_download_writes_a_verified_package(tmp_path):
     destination = tmp_path / info.package.name
 
     updater._download_package(
-        info, "token", destination, hashlib.sha256(content).hexdigest())
+        info, destination, hashlib.sha256(content).hexdigest())
 
     assert destination.read_bytes() == content
 
@@ -185,14 +185,14 @@ def test_zip_path_traversal_is_rejected(tmp_path):
 
 def test_failed_preparation_removes_its_temporary_directory(tmp_path, monkeypatch):
     updater = GitHubUpdater(
-        "1.0.0", platform_name="darwin", cache_root=tmp_path)
+        "1.0.0", platform_name="darwin", machine="arm64", cache_root=tmp_path)
 
     def fail(*_args):
         raise PackageError("fallo esperado")
 
     monkeypatch.setattr(updater, "_expected_digest", fail)
     with pytest.raises(PackageError, match="fallo esperado"):
-        updater.download_and_prepare(release_info(), "token")
+        updater.download_and_prepare(release_info())
     assert list(tmp_path.iterdir()) == []
 
 
@@ -266,10 +266,100 @@ def test_installer_refuses_to_delete_a_working_directory_outside_its_cache(
         updater.launch_installer(prepared, current_pid=4321)
 
 
-def test_environment_token_has_precedence_over_keychain(monkeypatch):
-    keychain = SimpleNamespace(
-        available=True, load=lambda: "keychain-token", save=lambda _token: None,
-        delete=lambda: True)
-    monkeypatch.setenv(TOKEN_ENV, " env-token ")
-    credentials = UpdateCredentials(keychain)
-    assert credentials.load() == "env-token"
+@pytest.mark.parametrize("system,platform_label,ext", [
+    ("win32", "windows", "zip"), ("linux", "linux", "tar.gz"),
+])
+def test_prepares_public_desktop_package_without_credentials(
+        tmp_path, system, platform_label, ext):
+    import tarfile
+    binary = APP_ID + (".exe" if system == "win32" else "")
+    files = {f"{APP_ID}/{binary}": b"application",
+             f"{APP_ID}/_internal/{APP_ID}.version": b"2.0.0"}
+    stream = io.BytesIO()
+    if system == "win32":
+        with zipfile.ZipFile(stream, "w") as archive:
+            for name, data in files.items():
+                archive.writestr(name, data)
+    else:
+        with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+            for name, data in files.items():
+                item = tarfile.TarInfo(name)
+                item.size = len(data)
+                item.mode = 0o755
+                archive.addfile(item, io.BytesIO(data))
+    package = stream.getvalue()
+    url = "https://api.github.com/repos/acme/public/releases/assets/123"
+    latest = "https://api.github.com/repos/acme/public/releases/latest"
+    asset = {"name": f"{APP_ID}-2.0.0-{platform_label}-x86_64.{ext}",
+             "url": url, "size": len(package),
+             "digest": "sha256:" + hashlib.sha256(package).hexdigest()}
+    payload = {"tag_name": "v2.0.0", "assets": [asset]}
+    opener = FakeOpener({latest: json.dumps(payload).encode(), url: package})
+    updater = GitHubUpdater("1.0.0", repository="acme/public", platform_name=system,
+                            machine="AMD64", cache_root=tmp_path, opener=opener)
+    info = updater.check()
+    assert info.package.name == asset["name"]
+    prepared = updater.download_and_prepare(info)
+    assert (prepared.app_path / binary).read_bytes() == b"application"
+    assert all(r.get_header("Authorization") is None for r in opener.requests)
+    updater.discard(prepared)
+    assert not prepared.working_dir.exists()
+
+
+@pytest.mark.parametrize("bad_name", ["../bad.zip", "FirmaMasivaPDF-1.0.0-macos-arm64.zip",
+                                       "FirmaMasivaPDF-2.0.0-macos-x86_64.zip"])
+def test_no_fuzzy_match_for_release_names(bad_name):
+    updater = GitHubUpdater("1.0.0", platform_name="darwin", machine="arm64")
+    assert updater._select_package([ReleaseAsset(bad_name, "")], "2.0.0") is None
+
+
+def test_unexpected_download_host_is_blocked():
+    with pytest.raises(PackageError):
+        GitHubUpdater("1.0.0")._request("https://example.com/payload.zip")
+
+
+def test_tar_links_cannot_escape_the_package(tmp_path):
+    import tarfile
+    archive = tmp_path / "unsafe.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        item = tarfile.TarInfo("FirmaMasivaPDF/link")
+        item.type = tarfile.SYMTYPE
+        item.linkname = "../../../other"
+        tar.addfile(item)
+    with pytest.raises(PackageError):
+        GitHubUpdater._extract_linux(archive, tmp_path / "dest")
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_portable_installer_keeps_previous_and_rolls_back(tmp_path, monkeypatch, fail):
+    import sys
+    from stamper.services import portable_update as portable
+
+    def fake_app(name, version):
+        folder = tmp_path / name / APP_ID
+        (folder / "_internal").mkdir(parents=True)
+        (folder / "_internal" / f"{APP_ID}.version").write_text(version)
+        exe = portable._executable(folder, sys.platform)
+        exe.write_bytes(b"app")
+        exe.chmod(0o755)
+        return folder
+
+    source = fake_app("source", "2.0.0")
+    target = fake_app("app", "1.0.0")
+    started = []
+
+    def launch(binary):
+        if fail:
+            raise OSError("error de lanzamiento")
+        started.append(binary)
+
+    monkeypatch.setattr(portable, "_spawn", launch)
+    if fail:
+        with pytest.raises(OSError):
+            portable._replace(source, target, "1.0.0")
+        assert portable.valid_app(target, "1.0.0", sys.platform)
+    else:
+        portable._replace(source, target, "1.0.0")
+        assert portable.valid_app(target, "2.0.0", sys.platform)
+        assert started == [portable._executable(target, sys.platform)]
+        assert len(list(target.parent.glob(f".{APP_ID}.previous-*"))) == 1

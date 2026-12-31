@@ -1,14 +1,7 @@
-"""Actualizaciones automáticas desde las Releases privadas de GitHub.
-
-El token nunca se guarda en los ajustes ni se incluye en el ejecutable. En
-macOS vive en el Llavero y solo se mantiene en memoria durante la petición. El
-paquete descargado se acepta únicamente si coinciden su SHA-256, bundle ID,
-versión, arquitectura y firma de código.
-"""
+"""Releases públicas de GitHub. La app nunca solicita ni envía credenciales."""
 
 from __future__ import annotations
 
-import ctypes
 import hashlib
 import json
 import os
@@ -17,7 +10,9 @@ import plistlib
 import re
 import shlex
 import shutil
+import ssl
 import subprocess
+import tarfile
 import sys
 import tempfile
 import urllib.error
@@ -28,26 +23,24 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+import certifi
+
 from .. import APP_ID, APP_NAME
-from . import paths
+from . import paths, portable_update
 
 GITHUB_REPOSITORY = "Capoeira-do-code/firma-masiva-pdfs"
 GITHUB_API = "https://api.github.com"
-GITHUB_API_VERSION = "2026-03-10"
+GITHUB_API_VERSION = "2022-11-28"
 BUNDLE_IDENTIFIER = "local.firmamasiva.pdf"
-TOKEN_ENV = "FIRMA_MASIVA_GITHUB_TOKEN"
-KEYCHAIN_SERVICE = f"{BUNDLE_IDENTIFIER}.github-updater"
-KEYCHAIN_ACCOUNT = GITHUB_REPOSITORY
+RELEASES_URL = f"https://github.com/{GITHUB_REPOSITORY}/releases/latest"
+MAX_PACKAGE_BYTES = 512 * 1024 * 1024
+MAX_EXPANDED_BYTES = 2 * 1024 * 1024 * 1024
 MAX_JSON_BYTES = 2 * 1024 * 1024
 MAX_CHECKSUM_BYTES = 32 * 1024
 
 
 class UpdateError(RuntimeError):
     """Fallo esperado que se puede enseñar al usuario sin un traceback."""
-
-
-class CredentialsError(UpdateError):
-    """El token falta, ha caducado o no tiene acceso al repositorio."""
 
 
 class PackageError(UpdateError):
@@ -100,224 +93,60 @@ def _normalise_architecture(value: str) -> str:
     return {"aarch64": "arm64", "amd64": "x86_64"}.get(name, name)
 
 
-class MacOSKeychain:
-    """Guarda el token mediante Security.framework, nunca en argumentos CLI."""
-
-    _NOT_FOUND = -25300
-
-    def __init__(self, *, service: str = KEYCHAIN_SERVICE,
-                 account: str = KEYCHAIN_ACCOUNT) -> None:
-        self.service = service
-        self.account = account
-        self._security = None
-        self._core_foundation = None
-
-    @property
-    def available(self) -> bool:
-        return sys.platform == "darwin"
-
-    def _load_frameworks(self):
-        if not self.available:
-            raise CredentialsError(
-                "El almacenamiento seguro del token solo está disponible en macOS.")
-        if self._security is not None:
-            return self._security, self._core_foundation
-
-        security = ctypes.CDLL(
-            "/System/Library/Frameworks/Security.framework/Security")
-        core = ctypes.CDLL(
-            "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
-        u32 = ctypes.c_uint32
-        void_p = ctypes.c_void_p
-
-        security.SecKeychainFindGenericPassword.argtypes = [
-            void_p, u32, void_p, u32, void_p,
-            ctypes.POINTER(u32), ctypes.POINTER(void_p), ctypes.POINTER(void_p),
-        ]
-        security.SecKeychainFindGenericPassword.restype = ctypes.c_int32
-        security.SecKeychainAddGenericPassword.argtypes = [
-            void_p, u32, void_p, u32, void_p, u32, void_p,
-            ctypes.POINTER(void_p),
-        ]
-        security.SecKeychainAddGenericPassword.restype = ctypes.c_int32
-        security.SecKeychainItemModifyAttributesAndData.argtypes = [
-            void_p, void_p, u32, void_p,
-        ]
-        security.SecKeychainItemModifyAttributesAndData.restype = ctypes.c_int32
-        security.SecKeychainItemDelete.argtypes = [void_p]
-        security.SecKeychainItemDelete.restype = ctypes.c_int32
-        security.SecKeychainItemFreeContent.argtypes = [void_p, void_p]
-        security.SecKeychainItemFreeContent.restype = ctypes.c_int32
-        core.CFRelease.argtypes = [void_p]
-        core.CFRelease.restype = None
-
-        self._security = security
-        self._core_foundation = core
-        return security, core
-
-    @staticmethod
-    def _buffer(value: str) -> tuple[bytes, ctypes.Array]:
-        raw = value.encode("utf-8")
-        return raw, ctypes.create_string_buffer(raw)
-
-    def _find(self) -> tuple[str | None, ctypes.c_void_p | None]:
-        security, _ = self._load_frameworks()
-        service, service_buffer = self._buffer(self.service)
-        account, account_buffer = self._buffer(self.account)
-        password_length = ctypes.c_uint32()
-        password_data = ctypes.c_void_p()
-        item = ctypes.c_void_p()
-        status = security.SecKeychainFindGenericPassword(
-            None,
-            len(service), ctypes.cast(service_buffer, ctypes.c_void_p),
-            len(account), ctypes.cast(account_buffer, ctypes.c_void_p),
-            ctypes.byref(password_length), ctypes.byref(password_data),
-            ctypes.byref(item),
-        )
-        if status == self._NOT_FOUND:
-            return None, None
-        if status != 0:
-            raise CredentialsError(
-                f"No se ha podido leer el token del Llavero (código {status}).")
-        try:
-            raw = ctypes.string_at(password_data, password_length.value)
-            token = raw.decode("utf-8")
-        finally:
-            if password_data:
-                security.SecKeychainItemFreeContent(None, password_data)
-        return token, item
-
-    def load(self) -> str | None:
-        token, item = self._find()
-        if item:
-            _, core = self._load_frameworks()
-            core.CFRelease(item)
-        return token
-
-    def save(self, token: str) -> None:
-        cleaned = (token or "").strip()
-        if not cleaned:
-            raise CredentialsError("El token está vacío.")
-        security, core = self._load_frameworks()
-        existing, item = self._find()
-        del existing
-        raw, password_buffer = self._buffer(cleaned)
-        password_pointer = ctypes.cast(password_buffer, ctypes.c_void_p)
-        if item:
-            try:
-                status = security.SecKeychainItemModifyAttributesAndData(
-                    item, None, len(raw), password_pointer)
-            finally:
-                core.CFRelease(item)
-        else:
-            service, service_buffer = self._buffer(self.service)
-            account, account_buffer = self._buffer(self.account)
-            status = security.SecKeychainAddGenericPassword(
-                None,
-                len(service), ctypes.cast(service_buffer, ctypes.c_void_p),
-                len(account), ctypes.cast(account_buffer, ctypes.c_void_p),
-                len(raw), password_pointer, None,
-            )
-        if status != 0:
-            raise CredentialsError(
-                f"No se ha podido guardar el token en el Llavero (código {status}).")
-
-    def delete(self) -> bool:
-        security, core = self._load_frameworks()
-        token, item = self._find()
-        del token
-        if not item:
-            return False
-        try:
-            status = security.SecKeychainItemDelete(item)
-        finally:
-            core.CFRelease(item)
-        if status != 0:
-            raise CredentialsError(
-                f"No se ha podido eliminar el token del Llavero (código {status}).")
-        return True
-
-
-class UpdateCredentials:
-    """Fuente del token: variable temporal para CI o Llavero para la app."""
-
-    def __init__(self, keychain: MacOSKeychain | None = None) -> None:
-        self.keychain = keychain or MacOSKeychain()
-
-    @property
-    def available(self) -> bool:
-        return bool(os.environ.get(TOKEN_ENV, "").strip()) or self.keychain.available
-
-    def load(self) -> str | None:
-        environment = os.environ.get(TOKEN_ENV, "").strip()
-        return environment or self.keychain.load()
-
-    def has_token(self) -> bool:
-        try:
-            return bool(self.load())
-        except CredentialsError:
-            return False
-
-    def save(self, token: str) -> None:
-        self.keychain.save(token)
-
-    def delete(self) -> bool:
-        return self.keychain.delete()
-
-
-class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """No reenvía el token fuera del host de la API de GitHub."""
-
+class _GitHubRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if redirected is None:
-            return None
-        old_host = urllib.parse.urlsplit(req.full_url).hostname
-        new_host = urllib.parse.urlsplit(newurl).hostname
-        if old_host != new_host:
-            redirected.remove_header("Authorization")
-        return redirected
+        url = urllib.parse.urlsplit(newurl)
+        if url.scheme != "https" or url.hostname not in {
+                "api.github.com", "github.com", "release-assets.githubusercontent.com",
+                "objects.githubusercontent.com", "github-releases.githubusercontent.com"}:
+            raise PackageError("GitHub ha redirigido la descarga a un destino inesperado.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 class GitHubUpdater:
-    """Consulta, descarga y prepara una actualización para macOS."""
+    """Busca la última versión estable y prepara el paquete de este equipo."""
 
-    def __init__(self, current_version: str, *,
-                 repository: str = GITHUB_REPOSITORY,
-                 credentials: UpdateCredentials | None = None,
-                 cache_root: Path | None = None,
-                 platform_name: str | None = None,
-                 machine: str | None = None,
-                 opener=None) -> None:
+    def __init__(self, current_version: str, *, repository: str = GITHUB_REPOSITORY,
+                 cache_root: Path | None = None, platform_name: str | None = None,
+                 machine: str | None = None, opener=None) -> None:
         self.current_version = current_version
         self.repository = repository
-        self.credentials = credentials or UpdateCredentials()
         self.cache_root = Path(cache_root) if cache_root else paths.cache_dir() / "updates"
         self.platform_name = platform_name or sys.platform
         self.machine = _normalise_architecture(machine or platform.machine())
-        self._opener = opener or urllib.request.build_opener(_SafeRedirectHandler())
+        self._opener = opener
 
     @property
     def supported(self) -> bool:
-        return self.platform_name == "darwin"
+        return self.platform_name in {"darwin", "win32", "linux"}
 
-    def _request(self, url: str, token: str, *,
-                 accept: str = "application/vnd.github+json", timeout: int = 30):
+    @property
+    def can_install(self) -> bool:
+        target = self.current_bundle_path()
+        return target is not None and os.access(target.parent, os.W_OK)
+
+    def _request(self, url: str, *, accept: str = "application/vnd.github+json",
+                 timeout: int = 12):
+        if not url.startswith(GITHUB_API + "/"):
+            raise PackageError("La descarga no procede de la API de GitHub.")
+        if self._opener is None:
+            # La compilación de escritorio debe funcionar sin un Python instalado.
+            context = ssl.create_default_context(cafile=certifi.where())
+            self._opener = urllib.request.build_opener(
+                _GitHubRedirect(), urllib.request.HTTPSHandler(context=context))
         request = urllib.request.Request(url, headers={
             "Accept": accept,
-            "Authorization": f"Bearer {token}",
             "X-GitHub-Api-Version": GITHUB_API_VERSION,
             "User-Agent": f"{APP_ID}/{self.current_version}",
         })
         try:
             return self._opener.open(request, timeout=timeout)
         except urllib.error.HTTPError as exc:
-            if exc.code in (401, 403, 404):
-                raise CredentialsError(
-                    "GitHub ha rechazado el token o no permite acceder al repositorio.") from exc
+            if exc.code in (403, 429):
+                raise UpdateError("GitHub ha limitado las consultas. Inténtalo más tarde.") from exc
             raise UpdateError(
                 f"GitHub ha respondido con el error HTTP {exc.code}.") from exc
-        except urllib.error.URLError as exc:
+        except (urllib.error.URLError, OSError) as exc:
             raise UpdateError(
                 "No se ha podido conectar con GitHub para buscar actualizaciones.") from exc
 
@@ -345,40 +174,43 @@ class GitHubUpdater:
 
     def _select_package(self, assets: list[ReleaseAsset],
                         version: str) -> ReleaseAsset | None:
-        lower = {asset.name.lower(): asset for asset in assets}
-        preferred = [
-            f"firmamasivapdf-{version}-macos-{self.machine}.zip",
-            f"firmamasivapdf-v{version}-macos-{self.machine}.zip",
-            f"firmamasivapdf-{version}-macos-universal2.zip",
-            f"firmamasivapdf-v{version}-macos-universal2.zip",
-        ]
-        for name in preferred:
-            if name in lower:
-                return lower[name]
-        for asset in assets:
-            name = asset.name.lower()
-            if (name.endswith(".zip") and "firmamasivapdf" in name
-                    and "macos" in name
-                    and (self.machine in name or "universal2" in name)):
-                return asset
+        system = {"darwin": "macos", "win32": "windows", "linux": "linux"}[self.platform_name]
+        extension = "tar.gz" if system == "linux" else "zip"
+        cpus = [self.machine]
+        if system == "macos":
+            cpus.append("universal2")
+        for cpu in cpus:
+            name = f"{APP_ID}-{version}-{system}-{cpu}.{extension}"
+            for asset in assets:
+                if asset.name == name:
+                    return asset
         return None
 
-    def check(self, token: str) -> UpdateInfo | None:
-        """Devuelve la release más reciente solo si supera la versión actual."""
+    def check(self) -> UpdateInfo | None:
+        """Las versiones antiguas, los borradores y las betas se ignoran."""
         if not self.supported:
             return None
-        if not (token or "").strip():
-            raise CredentialsError(
-                "Falta el token de GitHub para buscar actualizaciones.")
+        if self.platform_name != "darwin":
+            portable_update.clean_installed(self.cache_root)
         url = f"{GITHUB_API}/repos/{self.repository}/releases/latest"
-        with self._request(url, token) as response:
-            raw = self._read_limited(response, MAX_JSON_BYTES)
         try:
-            release = json.loads(raw.decode("utf-8"))
-            tag = str(release["tag_name"])
-            version = tag.lstrip("vV")
-            version_tuple(version)
-        except (UnicodeDecodeError, json.JSONDecodeError, KeyError, ValueError) as exc:
+            with self._request(url) as response:
+                raw = self._read_limited(response, MAX_JSON_BYTES)
+        except UpdateError as exc:
+            if getattr(exc.__cause__, "code", None) == 404:
+                return None  # Repositorio sin una primera versión estable.
+            raise
+        try:
+            release = json.loads(raw)
+            if release.get("draft") or release.get("prerelease"):
+                return None
+            tag = release["tag_name"]
+            if not re.fullmatch(r"v?[0-9]+[.][0-9]+[.][0-9]+", tag):
+                raise ValueError
+            version = tag.removeprefix("v")
+            if not isinstance(release.get("assets"), list):
+                raise ValueError
+        except (AttributeError, TypeError, KeyError, ValueError) as exc:
             raise UpdateError("La última release de GitHub no tiene una versión válida.") from exc
         if not is_newer_version(version, self.current_version):
             return None
@@ -388,7 +220,7 @@ class GitHubUpdater:
         package = self._select_package(assets, version)
         if package is None:
             raise PackageError(
-                f"La versión {version} no incluye un ZIP para macOS {self.machine}.")
+                f"La versión {version} no incluye un paquete para {self.platform_name} {self.machine}.")
         checksum = next(
             (asset for asset in assets
              if asset.name.lower() == f"{package.name.lower()}.sha256"), None)
@@ -402,19 +234,19 @@ class GitHubUpdater:
             checksum=checksum,
         )
 
-    def _download_bytes(self, asset: ReleaseAsset, token: str,
+    def _download_bytes(self, asset: ReleaseAsset,
                         maximum: int) -> bytes:
-        with self._request(asset.api_url, token,
-                           accept="application/octet-stream", timeout=120) as response:
+        with self._request(asset.api_url,
+                           accept="application/octet-stream", timeout=20) as response:
             return self._read_limited(response, maximum)
 
-    def _expected_digest(self, info: UpdateInfo, token: str) -> str:
+    def _expected_digest(self, info: UpdateInfo) -> str:
         digest = info.package.digest.strip().lower()
         if digest.startswith("sha256:"):
             value = digest.partition(":")[2]
         elif info.checksum is not None:
-            raw = self._download_bytes(info.checksum, token, MAX_CHECKSUM_BYTES)
-            value = raw.decode("ascii", errors="strict").strip().split()[0].lower()
+            raw = self._download_bytes(info.checksum, MAX_CHECKSUM_BYTES)
+            value = raw.decode("ascii", errors="replace").strip().partition(" ")[0].lower()
         else:
             raise PackageError(
                 "La release no incluye una huella SHA-256 para verificar la descarga.")
@@ -422,20 +254,22 @@ class GitHubUpdater:
             raise PackageError("La huella SHA-256 de la release no es válida.")
         return value
 
-    def _download_package(self, info: UpdateInfo, token: str,
+    def _download_package(self, info: UpdateInfo,
                           destination: Path, expected: str) -> None:
         partial = destination.with_suffix(destination.suffix + ".part")
         digest = hashlib.sha256()
         received = 0
         try:
-            with self._request(info.package.api_url, token,
-                               accept="application/octet-stream", timeout=300) as response:
+            with self._request(info.package.api_url,
+                               accept="application/octet-stream", timeout=20) as response:
                 with partial.open("wb") as handle:
                     while True:
                         chunk = response.read(1024 * 1024)
                         if not chunk:
                             break
                         received += len(chunk)
+                        if received > min(info.package.size or MAX_PACKAGE_BYTES, MAX_PACKAGE_BYTES):
+                            raise PackageError("La descarga supera el tamaño esperado.")
                         digest.update(chunk)
                         handle.write(chunk)
             if info.package.size and received != info.package.size:
@@ -452,9 +286,11 @@ class GitHubUpdater:
     def _validate_zip(package: Path) -> None:
         try:
             with zipfile.ZipFile(package) as archive:
+                if sum(i.file_size for i in archive.infolist()) > MAX_EXPANDED_BYTES:
+                    raise PackageError("El contenido de la actualización es demasiado grande.")
                 for item in archive.infolist():
-                    path = PurePosixPath(item.filename)
-                    if path.is_absolute() or ".." in path.parts:
+                    path = PurePosixPath(item.filename.replace(chr(92), "/"))
+                    if path.is_absolute() or ".." in path.parts or ":" in item.filename:
                         raise PackageError(
                             "El paquete de actualización contiene una ruta no segura.")
         except zipfile.BadZipFile as exc:
@@ -489,20 +325,35 @@ class GitHubUpdater:
             raise PackageError(
                 f"La actualización no contiene la arquitectura {self.machine}.")
 
-    def download_and_prepare(self, info: UpdateInfo, token: str) -> PreparedUpdate:
-        if not self.supported:
-            raise UpdateError("La instalación automática solo está disponible en macOS.")
+    def download_and_prepare(self, info: UpdateInfo) -> PreparedUpdate:
+        if (not self.supported or not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", info.version)
+                or not is_newer_version(info.version, self.current_version)
+                or not self._select_package([info.package], info.version)
+                or info.package.size > MAX_PACKAGE_BYTES):
+            raise PackageError("El paquete no corresponde a esta instalación.")
         root = paths.ensure(self.cache_root)
         version_dir = Path(tempfile.mkdtemp(
             prefix=f"v{info.version}-", dir=str(root)))
         try:
             package = version_dir / info.package.name
-            expected = self._expected_digest(info, token)
-            self._download_package(info, token, package, expected)
-            self._validate_zip(package)
+            expected = self._expected_digest(info)
+            self._download_package(info, package, expected)
 
             extracted = version_dir / "extraido"
             extracted.mkdir()
+            if self.platform_name == "linux":
+                self._extract_linux(package, extracted)
+            else:
+                self._validate_zip(package)
+            if self.platform_name != "darwin":
+                if self.platform_name == "win32":
+                    with zipfile.ZipFile(package) as archive:
+                        archive.extractall(extracted)
+                app = extracted / APP_ID
+                if not portable_update.valid_app(app, info.version, self.platform_name):
+                    raise PackageError("La aplicación descargada no coincide con la versión esperada.")
+                package.unlink()
+                return PreparedUpdate(info, app, version_dir)
             result = subprocess.run(
                 ["/usr/bin/ditto", "-x", "-k", "--norsrc", "--noextattr",
                  str(package), str(extracted)],
@@ -524,7 +375,25 @@ class GitHubUpdater:
             raise
 
     @staticmethod
-    def current_bundle_path() -> Path | None:
+    def _extract_linux(package: Path, destination: Path) -> None:
+        try:
+            with tarfile.open(package, "r:gz") as archive:
+                total = 0
+                for item in archive:
+                    total += item.size
+                    if total > MAX_EXPANDED_BYTES:
+                        raise PackageError("El contenido de la actualización es demasiado grande.")
+                    archive.extract(item, destination, filter="data")
+        except (tarfile.TarError, OSError) as exc:
+            raise PackageError("No se pudo extraer el paquete de Linux.") from exc
+
+    def current_bundle_path(self) -> Path | None:
+        if self.platform_name != "darwin":
+            folder = Path(sys.executable).resolve().parent
+            if (getattr(sys, "frozen", False)
+                    and portable_update.valid_app(folder, self.current_version, self.platform_name)):
+                return folder
+            return None
         override = os.environ.get("FIRMA_MASIVA_APP_BUNDLE", "").strip()
         if override:
             return Path(override).resolve()
@@ -534,6 +403,12 @@ class GitHubUpdater:
         return next((parent for parent in executable.parents
                      if parent.suffix.lower() == ".app"), None)
 
+    def discard(self, prepared: PreparedUpdate) -> None:
+        working = prepared.working_dir
+        if (working.parent == self.cache_root and not working.is_symlink()
+                and working.name.startswith(f"v{prepared.info.version}-")):
+            shutil.rmtree(working, ignore_errors=True)
+
     def launch_installer(self, prepared: PreparedUpdate,
                          *, current_pid: int | None = None) -> Path:
         """Lanza el ayudante que reemplaza la app después de que ésta cierre."""
@@ -542,7 +417,7 @@ class GitHubUpdater:
             raise UpdateError(
                 "La actualización está lista, pero solo se puede instalar desde el .app empaquetado.")
         target = target.resolve()
-        if target.name != f"{APP_NAME}.app" or not target.is_dir():
+        if self.platform_name == "darwin" and (target.name != f"{APP_NAME}.app" or not target.is_dir()):
             raise UpdateError("No se ha podido identificar la aplicación instalada.")
         if not os.access(target.parent, os.W_OK):
             raise UpdateError(
@@ -560,7 +435,15 @@ class GitHubUpdater:
                 or not working.name.startswith(f"v{prepared.info.version}-")):
             raise UpdateError(
                 "La carpeta temporal de la actualización no es válida.")
-        self._verify_app(source, prepared.info.version)
+        if self.platform_name != "darwin":
+            if source != working / "extraido" / APP_ID:
+                raise PackageError("La carpeta de actualización no es válida.")
+            try:
+                return portable_update.launch(target, source, self.current_version,
+                                              prepared.info.version, self.platform_name)
+            except (OSError, ValueError) as exc:
+                raise UpdateError("No se pudo iniciar el instalador.") from exc
+        # La copia de macOS se comprueba de nuevo en el ayudante, fuera del hilo de Qt.
         identifier = uuid.uuid4().hex[:10]
         staging = target.parent / f".{APP_NAME}.updating-{identifier}.app"
         backup = target.parent / f".{APP_NAME}.previous.app"

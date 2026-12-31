@@ -14,10 +14,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="$ROOT/build"
-WORK_DIR="$BUILD_DIR/work"
+WORK_DIR="$BUILD_DIR/work/macos"
 OUT_DIR="$BUILD_DIR/out"
 APP_NAME="Firma Masiva PDF"
-VERSION="1.1.0"
+VERSION="1.4.0"
 
 UNIVERSAL=0
 MAKE_DMG=0
@@ -58,7 +58,7 @@ echo "   arquitectura de la maquina: $(uname -m)"
 
 # --- dependencias ---------------------------------------------------------
 step "Comprobando las dependencias"
-if ! "$PYTHON" -c "import PySide6, pymupdf, PIL, PyInstaller" 2>/dev/null; then
+if ! "$PYTHON" -c "import PySide6, pymupdf, PIL, certifi, PyInstaller" 2>/dev/null; then
     echo "   Instalando lo que falta..."
     "$PYTHON" -m pip install -r "$ROOT/requirements-dev.txt"
 fi
@@ -86,23 +86,9 @@ fi
 
 # --- compilación ----------------------------------------------------------
 step "Preparando la carpeta de salida"
-# macOS si permite borrar el paquete de una aplicación en marcha, pero dejarla
-# abierta confunde: se seguiria usando la version anterior sin darse cuenta.
-if pgrep -x "FirmaMasivaPDF" >/dev/null 2>&1; then
-    echo "   Hay una instancia abierta; pidiendole que se cierre..."
-    osascript -e "quit app \"$APP_NAME\"" >/dev/null 2>&1 || true
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-        pgrep -x "FirmaMasivaPDF" >/dev/null 2>&1 || break
-        sleep 0.5
-    done
-    if pgrep -x "FirmaMasivaPDF" >/dev/null 2>&1; then
-        echo "   No responde; se termina."
-        pkill -x "FirmaMasivaPDF" || true
-        sleep 1
-    fi
-fi
-rm -rf "$OUT_DIR" "$WORK_DIR"
-echo "   Carpeta libre."
+# PyInstaller reemplaza sus propias salidas con --noconfirm. Se mantienen los
+# ZIP de otras plataformas y las sesiones abiertas del usuario.
+mkdir -p "$OUT_DIR" "$WORK_DIR"
 
 step "Compilando con PyInstaller"
 
@@ -118,7 +104,7 @@ if [[ "$UNIVERSAL" -eq 1 ]]; then
     if "$PYTHON" -c "
 import sys, sysconfig
 sys.exit(0 if 'universal2' in (sysconfig.get_platform() or '') else 1)" 2>/dev/null; then
-        PYINSTALLER_ARGS+=(--target-arch universal2)
+        export STAMPER_ARCH=universal2
         echo "   compilando universal2"
     else
         echo "   Aviso: este Python no es universal2; se compila solo para $(uname -m)." >&2

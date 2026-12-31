@@ -18,6 +18,7 @@ import uuid
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ..core.errors import ImageLoadError
 from ..core.images import (SUPPORTED_SUFFIXES, image_fingerprint, inspect_image,
@@ -26,6 +27,9 @@ from ..core.models import Placement, WhiteRemoval
 from ..core.units import mm_to_pt
 from . import paths
 from .jsonstore import read_json, write_json
+
+if TYPE_CHECKING:
+    from .signature_import import Signature
 
 LIBRARY_VERSION = 1
 
@@ -218,6 +222,37 @@ class StampLibrary:
         self._stamps.append(stamp)
         self.save()
         return stamp
+
+    def import_signatures(self, selected: list[tuple[str, Signature]]) -> list[str]:
+        """Copia solo las imágenes marcadas y guarda el índice una única vez."""
+        self.folder.mkdir(parents=True, exist_ok=True)
+        existing = {s.filename for s in self._stamps}
+        start = len(self._stamps)
+        created: list[Path] = []
+        try:
+            for name, image in selected:
+                if image.filename in existing:
+                    continue
+                dest = self.folder / image.filename
+                if not dest.exists():
+                    with dest.open("xb") as handle:
+                        created.append(dest)
+                        handle.write(image.png)
+                self._stamps.append(Stamp(
+                    id=uuid.uuid4().hex[:12], name=self.unique_name(name),
+                    filename=image.filename, original_name=image.source.name,
+                    pixel_width=image.width, pixel_height=image.height,
+                    created_at=datetime.now().isoformat(timespec="seconds"),
+                ))
+                existing.add(image.filename)
+            if len(self._stamps) > start and not self.save():
+                raise OSError("biblioteca.json")
+        except OSError:
+            del self._stamps[start:]
+            for dest in created:
+                dest.unlink(missing_ok=True)
+            raise
+        return [s.id for s in self._stamps[start:]]
 
     def add_bytes(self, data: bytes, *, name: str = "Sello pegado",
                   suffix: str = ".png") -> Stamp:

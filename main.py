@@ -71,6 +71,10 @@ def _report(title: str, message: str, detail: str) -> None:
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--finish-update"]:
+        from stamper.services.portable_update import finish
+        return finish()
+
     try:
         from stamper.app import run
     except ImportError as exc:
@@ -87,6 +91,23 @@ def main() -> int:
                 "Ha ocurrido un error inesperado al cargar la aplicación.",
                 traceback.format_exc())
         return 2
+
+    if sys.argv[1:] == ["--smoke-test"]:
+        # Evita diálogos y el acceso al perfil real en las pruebas del paquete.
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as home:
+            os.environ["FIRMA_MASIVA_HOME"] = home
+            os.environ["QT_QPA_PLATFORM"] = "offscreen"
+            from stamper.services.settings_store import SettingsStore
+            from stamper.ui.i18n import LANGUAGES, catalog
+            for code in LANGUAGES.keys() - {"en", "es", "pt"}:
+                if catalog(code) == catalog("en"):
+                    raise RuntimeError(f"Falta el catálogo de idioma {code}")
+            settings = SettingsStore()
+            settings.auto_updates = False
+            settings.language = "ca"
+            return run(sys.argv, smoke_test=True)
 
     try:
         return run(sys.argv)

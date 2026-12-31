@@ -20,3 +20,17 @@ INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
 LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
 OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
+
+## Interface translations
+
+The 47 additional language packs in `stamper/ui/locales` were translated
+offline from the application's own interface text, with manual edits to
+the main controls and the signature import instructions. Tools used during
+development included [Argos Translate models](https://github.com/argosopentech/argospm-index),
+[OPUS-MT](https://github.com/Helsinki-NLP/Opus-MT) by Jörg Tiedemann and
+Santhosh Thottingal ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+for the original OPUS models credited in the packages) and
+[Meta M2M-100](https://huggingface.co/facebook/m2m100_418M) with
+[CTranslate2](https://github.com/OpenNMT/CTranslate2).
+The application distributes the edited text only. It includes no translation
+models and requires no online translation service.

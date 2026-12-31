@@ -40,3 +40,6 @@ desktop.ini
 # Local scratch
 scratch/
 *.log
+
+# Base local de notas de desarrollo
+.megamemory/

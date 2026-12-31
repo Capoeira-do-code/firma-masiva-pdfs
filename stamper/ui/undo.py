@@ -15,6 +15,7 @@ from typing import Protocol, Sequence
 
 from PySide6.QtGui import QUndoCommand
 
+from .i18n import tr
 from ..core.models import Element, element_from_dict
 
 
@@ -75,7 +76,7 @@ class AddElementCommand(QUndoCommand):
 
     def __init__(self, host: ElementHost, element: Element,
                  index: int | None = None, text: str = "") -> None:
-        super().__init__(text or f"Añadir {element.name}")
+        super().__init__(text or tr("Añadir {0}", element.name))
         self._host = host
         self._data = element.to_dict()
         self._index = index
@@ -98,7 +99,7 @@ class RemoveElementCommand(QUndoCommand):
     """Eliminar un elemento."""
 
     def __init__(self, host: ElementHost, element: Element, text: str = "") -> None:
-        super().__init__(text or f"Eliminar {element.name}")
+        super().__init__(text or tr("Eliminar {0}", element.name))
         self._host = host
         self._data = element.to_dict()
         self._element_id = element.id
@@ -122,7 +123,7 @@ class ReorderElementsCommand(QUndoCommand):
 
     def __init__(self, host: ElementHost, before: Sequence[str],
                  after: Sequence[str]) -> None:
-        super().__init__("Cambiar el orden de las capas")
+        super().__init__(tr("Cambiar el orden de las capas"))
         self._host = host
         self._before = list(before)
         self._after = list(after)
