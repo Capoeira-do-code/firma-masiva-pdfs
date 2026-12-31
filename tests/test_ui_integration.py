@@ -52,7 +52,7 @@ def workspace(tmp_path, monkeypatch):
     """Carpeta de datos aislada y material de prueba."""
     monkeypatch.setenv(app_paths.ENV_OVERRIDE, str(tmp_path / "datos-app"))
     app_paths.reset_cache()
-    # Ningún test de interfaz debe consultar el Llavero real ni hacer red.
+    # Las pruebas de interfaz no deben hacer consultas de red.
     from stamper.services.settings_store import SettingsStore
     SettingsStore().auto_updates = False
 
@@ -1309,7 +1309,6 @@ def test_superseded_previews_do_not_queue_rasters(qapp, window, workspace, monke
 
 def test_combo_changes_can_be_saved_and_exported(qapp, window, workspace):
     """Qt entrega cadenas en currentData incluso si addItem recibió un Enum."""
-    from types import SimpleNamespace
     from stamper.core.models import ConflictPolicy, FontFamily
     from stamper.core.pages import MissingPagePolicy
     from stamper.ui.dialogs import SettingsDialog
@@ -1323,8 +1322,7 @@ def test_combo_changes_can_be_saved_and_exported(qapp, window, workspace):
     window.inspector_panel._bold.click()
     assert c.selected.bold
 
-    dialog = SettingsDialog(c.settings, c.log, window,
-                            credentials=SimpleNamespace(available=False))
+    dialog = SettingsDialog(c.settings, c.log, window)
     dialog.unit_changed.connect(window._apply_unit)
     dialog._unit.setCurrentIndex(dialog._unit.findData(Unit.CM.value))
     assert c.unit is Unit.CM

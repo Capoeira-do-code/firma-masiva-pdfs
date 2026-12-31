@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import plistlib
 import stat
 import zipfile
@@ -241,7 +242,8 @@ def test_installer_helper_waits_verifies_replaces_and_reopens(
     helper = updater.launch_installer(prepared, current_pid=4321)
     script = helper.read_text(encoding="utf-8")
 
-    assert helper.stat().st_mode & stat.S_IXUSR
+    if os.name == "posix":
+        assert helper.stat().st_mode & stat.S_IXUSR
     assert "PID=4321" in script
     assert "/usr/bin/ditto" in script
     assert "/usr/bin/codesign --verify --deep --strict" in script
