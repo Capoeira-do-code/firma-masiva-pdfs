@@ -143,14 +143,17 @@ class PageScene(QGraphicsScene):
 
         page = QRectF(0, 0, self._geometry.width, self._geometry.height)
         # Sombra suave para que la hoja se despegue del fondo.
-        shadow = QColor(0, 0, 0, 70 if p.dark else 38)
-        for step in range(5, 0, -1):
-            painter.setPen(Qt.PenStyle.NoPen)
-            colour = QColor(shadow)
-            colour.setAlpha(max(shadow.alpha() // (step + 1), 4))
-            painter.setBrush(colour)
-            painter.drawRoundedRect(page.adjusted(-step, -step + 1, step, step + 2),
-                                    step, step)
+        # Medidas en píxeles de pantalla para no engordar la sombra al ampliar.
+        shadow = QColor(p.page_shadow)
+        unit = 1 / max(painter.worldTransform().m11(), .01)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for radius, alpha in ((14, 3), (10, 4), (7, 5), (4, 7), (2, 9), (1, 13)):
+            spread = radius * unit
+            shadow.setAlpha(alpha * (3 if p.dark else 1))
+            painter.setBrush(shadow)
+            painter.drawRoundedRect(
+                page.adjusted(-spread, -spread * .6, spread, spread * 1.4),
+                spread, spread)
         painter.setBrush(QColor("#FFFFFF"))
         painter.setPen(QPen(QColor(p.border if not p.dark else "#000000"), 0))
         painter.drawRect(page)

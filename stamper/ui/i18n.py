@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 import json
+import sys
 from pathlib import Path
 
 from ..core.errors import StamperError
@@ -35,6 +36,10 @@ def set_language(code: str) -> None:
 
 def tr(source: str, *values) -> str:
     text = _catalog.get(source, source)
+    # Solo se adaptan atajos del catálogo. Los nombres de archivos y el
+    # contenido introducido por el usuario se interpolan después.
+    if sys.platform == "darwin" and "Ctrl+" in source:
+        text = text.replace("Ctrl+Shift+", "⇧⌘").replace("Ctrl+", "⌘")
     return text.format(*values) if values else text
 
 

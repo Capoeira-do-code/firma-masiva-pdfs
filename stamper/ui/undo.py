@@ -34,28 +34,26 @@ class ElementSnapshotCommand(QUndoCommand):
     """Cambio de propiedades de un elemento, guardado como instantánea."""
 
     def __init__(self, host: ElementHost, before: Element, after: Element,
-                 text: str) -> None:
+                 text: str, *, typing: bool = False) -> None:
         super().__init__(text)
         self._host = host
+        self._typing = typing
         self._element_id = after.id
         self._before = before.to_dict()
         self._after = after.to_dict()
-        self._first_redo = True
 
     def redo(self) -> None:
-        # La primera llamada la hace Qt al apilar el comando, cuando el cambio ya
-        # está aplicado en el modelo; repetirlo es inofensivo y mantiene el
-        # código con un solo camino.
         self._host.replace_element(element_from_dict(self._after))
         self._host.focus_element(self._element_id)
-        self._first_redo = False
 
     def undo(self) -> None:
         self._host.replace_element(element_from_dict(self._before))
         self._host.focus_element(self._element_id)
 
     def id(self) -> int:
-        return 0x5731
+        # Arrastrar y soltar ya produce un único cambio. Dos gestos deben
+        # poder deshacerse por separado, incluso sobre una misma firma.
+        return 0x5731 if self._typing else -1
 
     def mergeWith(self, other: QUndoCommand) -> bool:      # noqa: N802
         """Fusiona cambios seguidos sobre el mismo elemento y la misma acción.

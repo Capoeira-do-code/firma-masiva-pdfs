@@ -94,12 +94,18 @@ class LanguageCombo(QComboBox):
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
-        self.setFixedWidth(134)
+        self.setObjectName("Language")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedWidth(63)
         self.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         self.setAccessibleName(tr("Idioma"))
         self.setToolTip(tr("Cambiar idioma…"))
-        for code, language in LANGUAGES.items():
-            self.addItem(language, code)
+        for code in LANGUAGES:
+            self.addItem(code.split("-")[0].upper(), code)
+        self.currentIndexChanged.connect(self._describe_language)
+
+    def _describe_language(self, index: int) -> None:
+        self.setAccessibleDescription(LANGUAGES.get(self.itemData(index), ""))
 
     def showPopup(self) -> None:
         dialog = LanguageDialog(self.currentData(), self.window())

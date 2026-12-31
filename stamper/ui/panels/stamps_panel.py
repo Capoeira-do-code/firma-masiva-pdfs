@@ -11,24 +11,79 @@ del documento donde debe quedar.
 
 from __future__ import annotations
 
-
-from PySide6.QtCore import QMimeData, QPoint, QSize, Qt, Signal
-from PySide6.QtGui import QDrag, QIcon, QImageReader, QPixmap
+from PySide6.QtCore import QMimeData, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QDrag, QIcon, QImageReader, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QInputDialog, QListWidget,
-                               QListWidgetItem, QMenu, QMessageBox, QWidget)
+                               QListWidgetItem, QMenu, QMessageBox, QStyle,
+                               QStyledItemDelegate, QWidget)
 
 from ..i18n import tr
 from ...services.stamp_library import Stamp
 from .. import icons, theme
-from ..widgets import Card, DropZone, Hint, IconButton, LabeledButton
+from ..widgets import Card, DropZone, IconButton, LabeledButton
 
 ID_ROLE = Qt.ItemDataRole.UserRole + 1
-THUMB = QSize(78, 52)
+THUMB = QSize(96, 46)
+LIBRARY_THUMB = QSize(158, 78)
 STAMP_MIME_TYPE = "application/x-firma-masiva-stamp-id"
+
+
+class _StampDelegate(QStyledItemDelegate):
+    """El papel siempre es blanco para conservar el contraste de la tinta."""
+
+    def sizeHint(self, option, index) -> QSize:          # noqa: N802
+        return self.parent().gridSize()
+
+    def paint(self, painter, option, index) -> None:
+        p = theme.active_palette()
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        cell = option.rect.adjusted(4, 2, -4, -2)
+        height = self.parent().iconSize().height()
+        paper = QRect(cell.topLeft(), QSize(cell.width(), height))
+        caption = cell.adjusted(0, height + 4, 0, 0)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        border = p.handle if selected or hovered else p.border
+        painter.setPen(QPen(QColor(border), 2 if selected else 1))
+        painter.setBrush(Qt.GlobalColor.white)
+        painter.drawRoundedRect(paper, theme.Radius.SM, theme.Radius.SM)
+        icon = index.data(Qt.ItemDataRole.DecorationRole)
+        if icon:
+            icon.paint(painter, paper.adjusted(6, 5, -6, -5))
+        painter.setPen(QColor(p.handle if selected else p.text_muted))
+        name = " ".join((index.data() or "").splitlines())
+        text = option.fontMetrics.elidedText(
+            name, Qt.TextElideMode.ElideRight, caption.width())
+        painter.drawText(caption, Qt.AlignmentFlag.AlignCenter, text)
+        painter.restore()
 
 
 class _StampList(QListWidget):
     """Lista que permite llevar un sello de la biblioteca al lienzo."""
+
+    max_rows = 2
+
+    def update_grid(self) -> None:
+        """Ajusta el alto al número de filas disponibles."""
+        thumb = self.iconSize()
+        columns = max(1, self.contentsRect().width() // thumb.width())
+        rows = max(1, (self.count() + columns - 1) // columns)
+        # IconMode reserva espacio para la barra automática incluso sin
+        # desplazamiento y salta de línea al tocar el borde exacto.
+        self.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOn if rows > self.max_rows
+            else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        width = self.maximumViewportSize().width() - 1
+        height = thumb.height() + self.fontMetrics().height() + 10
+        cell = QSize(max(1, width // columns), height)
+        if cell != self.gridSize():
+            self.setGridSize(cell)
+        self.setFixedHeight(min(self.max_rows, rows) * height + 2 * self.frameWidth())
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.update_grid()
 
     def startDrag(self, supported_actions) -> None:          # noqa: N802
         item = self.currentItem()
@@ -61,6 +116,7 @@ class StampsPanel(Card):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(tr("Sellos y firmas"), parent)
         self.setAcceptDrops(True)
+        self._standalone = False
 
         self._add = IconButton("plus", tr("Añadir una imagen a la biblioteca"), self,
                                button_size=26, size=15)
@@ -73,16 +129,16 @@ class StampsPanel(Card):
         self.list = _StampList(self)
         self.list.setViewMode(QListWidget.ViewMode.IconMode)
         self.list.setIconSize(THUMB)
-        self.list.setGridSize(QSize(THUMB.width() + 18, THUMB.height() + 34))
+        self.list.setItemDelegate(_StampDelegate(self.list))
+        self.list.setUniformItemSizes(True)
         self.list.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.list.setMovement(QListWidget.Movement.Static)
         self.list.setDragEnabled(True)
         self.list.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.list.setWordWrap(True)
-        self.list.setSpacing(2)
-        self.list.setMinimumHeight(THUMB.height() + 44)
-        self.list.setMaximumHeight(2 * (THUMB.height() + 38))
+        self.list.setMouseTracking(True)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._show_menu)
         # Un clic solo selecciona. El doble clic aplica el sello, evitando que
@@ -99,26 +155,45 @@ class StampsPanel(Card):
         self._empty.files_dropped.connect(self.paths_dropped.emit)
         self.add(self._empty)
 
-        self._hint = Hint(
-            tr("Doble clic para colocar · También puedes arrastrar al documento."))
-        self.add(self._hint)
-
+        self.use_button = LabeledButton("plus", tr("Añadir al documento"), self)
+        self.use_button.setEnabled(False)
+        self.list.currentRowChanged.connect(lambda row: self.use_button.setEnabled(row >= 0))
+        self.use_button.clicked.connect(self._use_selected)
+        self.add(self.use_button)
         self.import_button = LabeledButton("arrow-down", tr("Importar firmas…"), self)
         self.import_button.clicked.connect(self.import_requested.emit)
+        self.import_button.setToolTip(tr("Importar firmas…"))
         self.add(self.import_button)
 
         self.set_stamps([])
         self.set_collapsible(False)
 
     # ------------------------------------------------------------------
+    def set_standalone(self, enabled: bool) -> None:
+        """En portada se ven más firmas y el destino aún no está abierto."""
+        self._standalone = enabled
+        self.use_button.setVisible(not enabled and bool(self.list.count()))
+        self._collapse_button.setVisible(not enabled)
+        self._header_widget.blockSignals(enabled)
+        self._header_widget.setCursor(Qt.CursorShape.ArrowCursor if enabled
+                                      else Qt.CursorShape.PointingHandCursor)
+        self._header_widget.setToolTip(
+            "" if enabled else tr("Haz clic para desplegar o comprimir esta sección"))
+        self.set_collapsed(False)
+        self.list.max_rows = 3 if enabled else 2
+        self.list.setIconSize(LIBRARY_THUMB if enabled else THUMB)
+        self.list.setDragEnabled(not enabled)
+        self.list.update_grid()
+
     def set_stamps(self, stamps: list[Stamp], selected_id: str | None = None) -> None:
         self.list.clear()
         for stamp in stamps:
             item = QListWidgetItem(stamp.name)
             item.setData(ID_ROLE, stamp.id)
-            item.setToolTip(f"{stamp.name}\n{stamp.describe()}")
-            item.setTextAlignment(Qt.AlignmentFlag.AlignHCenter
-                                  | Qt.AlignmentFlag.AlignTop)
+            info = f"{stamp.name}\n{stamp.describe()}"
+            if not self._standalone:
+                info += "\n" + tr("Doble clic para colocar · También puedes arrastrar al documento.")
+            item.setToolTip(info)
             # Una miniatura por sello, incluso con fotografías grandes.
             reader = QImageReader(str(stamp.path()))
             size = reader.size()
@@ -136,7 +211,8 @@ class StampsPanel(Card):
 
         has_any = bool(stamps)
         self.list.setVisible(has_any)
-        self._hint.setVisible(has_any)
+        self.use_button.setVisible(has_any and not self._standalone)
+        self.list.update_grid()
         self._empty.setVisible(not has_any)
 
     def selected_id(self) -> str | None:
@@ -152,6 +228,11 @@ class StampsPanel(Card):
         self.list.setCurrentItem(None)
 
     # ------------------------------------------------------------------
+    def _use_selected(self) -> None:
+        stamp_id = self.selected_id()
+        if stamp_id:
+            self.stamp_chosen.emit(stamp_id)
+
     def _on_item_activated(self, item: QListWidgetItem) -> None:
         stamp_id = item.data(ID_ROLE)
         if stamp_id:

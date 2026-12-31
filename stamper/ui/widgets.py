@@ -10,16 +10,15 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from PySide6.QtCore import (QEasingCurve, QPoint, QPropertyAnimation, QSize, Qt,
+from PySide6.QtCore import (QEasingCurve, QPropertyAnimation, QSize, Qt,
                             QTimer, Signal)
-from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPen
+from PySide6.QtGui import QColor, QMouseEvent, QPainter
 from PySide6.QtWidgets import (QAbstractSpinBox, QButtonGroup, QDoubleSpinBox, QFrame, QGraphicsOpacityEffect,
                                QGridLayout, QHBoxLayout, QLabel,
                                QPushButton, QSizePolicy, QSlider, QVBoxLayout,
                                QWidget)
 
 from .i18n import tr
-from ..core.models import Anchor
 from ..core.units import Unit
 from . import icons, theme
 from .theme import Radius, Space
@@ -41,6 +40,8 @@ class _CardHeader(QWidget):
 
 class Card(QFrame):
     """Tarjeta con título opcional y acciones a la derecha del título."""
+
+    expanded = Signal()
 
     def __init__(self, title: str = "", parent: QWidget | None = None,
                  *, spacing: int = Space.SM, padding: int = Space.MD) -> None:
@@ -87,7 +88,7 @@ class Card(QFrame):
 
     def set_title(self, text: str) -> None:
         if self.title_label is not None:
-            self.title_label.setText(text.upper())
+            self.title_label.setText(text)
 
     def set_collapsible(self, collapsed: bool = False) -> None:
         """Convierte la tarjeta en un bloque desplegable.
@@ -115,24 +116,83 @@ class Card(QFrame):
         self.set_collapsed(collapsed)
 
     def set_collapsed(self, collapsed: bool) -> None:
+        opening = self._collapsed and not collapsed
         self._collapsed = bool(collapsed)
         self._body_widget.setVisible(not self._collapsed)
         if self._collapse_button is not None:
-            self._collapse_button.set_icon_name(
-                "chevron-right" if self._collapsed else "chevron-down")
+            side = "chevron-left" if self.isRightToLeft() else "chevron-right"
+            self._collapse_button.set_icon_name(side if self._collapsed else "chevron-down")
             self._collapse_button.setToolTip(
                 tr("Desplegar esta sección") if self._collapsed
                 else tr("Comprimir esta sección"))
+        if opening:
+            self.expanded.emit()
 
     def is_collapsed(self) -> bool:
         return self._collapsed
 
 
+class FileNameLabel(QLabel):
+    """Una ruta larga no debe ensanchar el inspector ni tapar la extensión."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setStyleSheet("font-size: 13px; font-weight: 600;")
+
+    def set_name(self, name: str) -> None:
+        self.setToolTip(name)
+        self.setAccessibleName(name)
+        self._elide()
+
+    def _elide(self) -> None:
+        name = " ".join(self.accessibleName().splitlines())
+        self.setText(self.fontMetrics().elidedText(
+            name, Qt.TextElideMode.ElideMiddle, self.contentsRect().width()))
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._elide()
+
+
+class PageNumber(QLabel):
+    """Conservar la página y el total incluso en un visor estrecho."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__("–", parent)
+        self._number = ""
+        self._full = "–"
+        self.setObjectName("Hint")
+        self.setMinimumWidth(60)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+    def set_page(self, page: int, total: int) -> None:
+        self._full = tr("Página {0} de {1}", page, total) if total else "–"
+        self._number = f"{page} / {total}" if total else "–"
+        self.setToolTip(self._full)
+        self.setAccessibleName(self._full)
+        self.setText(self._full)
+
+    def paintEvent(self, event) -> None:
+        if self.fontMetrics().horizontalAdvance(self._full) <= self.width():
+            super().paintEvent(event)
+        else:
+            with QPainter(self) as painter:
+                text = self._number.replace(" ", "")
+                width = self.fontMetrics().horizontalAdvance(text)
+                if width > self.width():
+                    font = self.font()
+                    font.setPixelSize(max(9, int(12 * self.width() / width)))
+                    painter.setFont(font)
+                painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, text)
+
+
 class SectionTitle(QLabel):
-    """Rótulo de sección en mayusculas, discreto."""
+    """Rótulo de sección en la caja original de la traducción."""
 
     def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
-        super().__init__(text.upper(), parent)
+        super().__init__(text, parent)
         self.setObjectName("SectionTitle")
 
 
@@ -225,7 +285,7 @@ class IconButton(QPushButton):
     def refresh_icon(self) -> None:
         p = theme.active_palette()
         ratio = self.devicePixelRatioF() or 1.0
-        colour = p.accent if (self.isCheckable() and self.isChecked()) else p.text_muted
+        colour = p.handle if (self.isCheckable() and self.isChecked()) else p.text_muted
         self.setIcon(icons.icon(self._icon_name, colour, self._icon_size, ratio))
 
     def setChecked(self, checked: bool) -> None:      # noqa: N802 (API de Qt)
@@ -249,7 +309,7 @@ class LabeledButton(QPushButton):
         self._primary = primary
         self.setObjectName("Primary" if primary else ("Danger" if danger else ""))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setIconSize(QSize(icon_size, icon_size))
+        self.setIconSize(QSize(icon_size + 5, icon_size))
         self.refresh_icon()
 
     def refresh_icon(self) -> None:
@@ -257,7 +317,8 @@ class LabeledButton(QPushButton):
         colour = p.accent_text if self._primary else p.text_muted
         ratio = self.devicePixelRatioF() or 1.0
         if self._icon_name:
-            self.setIcon(icons.icon(self._icon_name, colour, self._icon_size, ratio))
+            self.setIcon(icons.icon(self._icon_name, colour, self._icon_size, ratio,
+                                    spacing=5, rtl=self.isRightToLeft()))
 
 
 class ChipGroup(QWidget):
@@ -426,98 +487,6 @@ class SliderField(QWidget):
 
 
 # ---------------------------------------------------------------------------
-# Selector de ancla
-# ---------------------------------------------------------------------------
-class AnchorGrid(QWidget):
-    """Rejilla 3x3 para elegir el ancla. Se dibuja a mano para que sea clara."""
-
-    changed = Signal(object)          # Anchor
-
-    CELL = 26
-    GAP = 3
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._anchor = Anchor.BOTTOM_RIGHT
-        self._hover: Anchor | None = None
-        side = self.CELL * 3 + self.GAP * 2
-        self.setFixedSize(side, side)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMouseTracking(True)
-        self.setToolTip(tr("Elige la esquina o el borde de referencia del sello"))
-
-    def anchor(self) -> Anchor:
-        return self._anchor
-
-    def set_anchor(self, anchor: Anchor) -> None:
-        if anchor is not self._anchor:
-            self._anchor = anchor
-            self.update()
-
-    def _cell_rect(self, row: int, column: int) -> tuple[int, int, int, int]:
-        x = column * (self.CELL + self.GAP)
-        y = row * (self.CELL + self.GAP)
-        return (x, y, self.CELL, self.CELL)
-
-    def _anchor_at(self, position: QPoint) -> Anchor | None:
-        for row, line in enumerate(Anchor.grid()):
-            for column, anchor in enumerate(line):
-                x, y, w, h = self._cell_rect(row, column)
-                if x <= position.x() <= x + w and y <= position.y() <= y + h:
-                    return anchor
-        return None
-
-    def mousePressEvent(self, event: QMouseEvent) -> None:   # noqa: N802
-        found = self._anchor_at(event.position().toPoint())
-        if found is not None and found is not self._anchor:
-            self._anchor = found
-            self.update()
-            self.changed.emit(found)
-
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:    # noqa: N802
-        found = self._anchor_at(event.position().toPoint())
-        if found is not self._hover:
-            self._hover = found
-            self.setToolTip(found.label if found else "")
-            self.update()
-
-    def leaveEvent(self, event) -> None:                     # noqa: N802
-        self._hover = None
-        self.update()
-
-    def paintEvent(self, event) -> None:                     # noqa: N802
-        p = theme.active_palette()
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        for row, line in enumerate(Anchor.grid()):
-            for column, anchor in enumerate(line):
-                x, y, w, h = self._cell_rect(row, column)
-                selected = anchor is self._anchor
-                hovered = anchor is self._hover
-                if selected:
-                    painter.setBrush(QColor(p.accent))
-                    painter.setPen(QPen(QColor(p.accent), 1))
-                elif hovered:
-                    painter.setBrush(QColor(p.accent_soft))
-                    painter.setPen(QPen(QColor(p.accent), 1))
-                else:
-                    painter.setBrush(QColor(p.surface_alt))
-                    painter.setPen(QPen(QColor(p.border), 1))
-                painter.drawRoundedRect(x, y, w, h, 5, 5)
-
-                # Punto que indica hacia donde "empuja" ese ancla.
-                fx, fy = anchor.factors
-                dot = QColor(p.accent_text if selected else p.text_faint)
-                painter.setBrush(dot)
-                painter.setPen(Qt.PenStyle.NoPen)
-                margin = 6
-                cx = x + margin + fx * (w - 2 * margin)
-                cy = y + margin + fy * (h - 2 * margin)
-                painter.drawEllipse(int(cx) - 2, int(cy) - 2, 4, 4)
-        painter.end()
-
-
-# ---------------------------------------------------------------------------
 # Estados vacíos y avisos
 # ---------------------------------------------------------------------------
 class DropZone(QWidget):
@@ -573,7 +542,7 @@ class DropZone(QWidget):
         if self._compact:
             pixmap = icons.pixmap(self._icon_name, p.handle, 22, ratio, 1.7)
         else:
-            pixmap = icons.document_illustration(p, ratio)
+            pixmap = icons.pixmap(self._icon_name, p.handle, 48, ratio, 1.25)
         self._icon_label.setPixmap(pixmap)
 
     def set_texts(self, title: str, subtitle: str = "") -> None:

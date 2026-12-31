@@ -151,12 +151,22 @@ Dos consecuencias en el código:
   (o a la última página si decía "ultima"). Quedarse sin presets al actualizar
   sería peor que la traducción aproximada.
 
-El lienzo dibuja el sello **solo en la página donde se va a estampar**
-(`MainWindow._item_should_be_visible`). Antes se dibujaba en todas, de modo que
-la previsualización prometía firmas que el resultado no iba a tener: es la clase
-de mentira que hace que el usuario deje de fiarse de lo que ve. Cuando el
-elemento no se dibuja, la franja inferior explica en qué página se aplica, y al
-seleccionarlo en la lista de capas el visor salta a su página.
+La navegación y el destino son independientes. `PagesPanel` resuelve la
+página con la misma política que usa la exportación. Si una firma está en
+otra hoja, el usuario decide si quiere verla o moverla. La longitud del PDF
+más corto se mantiene en `DocumentsModel` para mostrar la política de páginas
+ausentes cuando resulta pertinente.
+
+`MainWindow` distingue entre añadir y editar a partir de la selección del
+controlador. Cada inserción crea un elemento en la hoja visible. La lista
+reutiliza las vistas previas del lienzo. `QuickPlacement` usa
+`PlacementEngine` tanto para los nueve destinos como para redimensionar.
+El deslizador previsualiza mientras se arrastra y guarda un solo cambio
+al soltar. La posición exacta se conserva en los ajustes avanzados.
+
+`MainMenuBar` comparte las acciones de menú y teclado. Al cambiar de idioma
+reconstruye los menús de la misma barra nativa. Los campos de texto usan
+su propia selección e historial durante la edición.
 
 ---
 
@@ -430,7 +440,7 @@ sigue viendo su trabajo detrás.
 Las confirmaciones usan un aviso breve que se va solo, en lugar de un diálogo
 que obliga a hacer clic en Aceptar.
 
-El menú **Tutorial** y el atajo **F1** abren una guía con siete temas que
+El menú **Tutorial** y el atajo **F1** abren una guía con ocho temas que
 puede permanecer visible durante la edición. Al cambiar el idioma se reconstruyen
 los controles y se conserva la instancia de `AppController`, incluida la pila
 de deshacer. `ui/i18n.py` lee los textos base de `ui/translations.py` y carga

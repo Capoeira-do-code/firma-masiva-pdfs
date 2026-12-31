@@ -20,6 +20,13 @@ MACOS_APP_ICON_INSET_RATIO = (1024 - 824) / (2 * 1024)
 # Trazados con caja 0 0 24 24, estilo lineal de 2 px: legibles a 16 px y
 # coherentes entre si.
 PATHS: dict[str, str] = {
+    "crop": '<path d="M6 3v13a2 2 0 0 0 2 2h13M3 6h13a2 2 0 0 1 2 2v13"/>',
+    "signature": ('<path d="M2 17C7 15 16 2 11 3S1 23 10 16L15 11'
+                  'c-2 6 0 6 3 3q1-1 2 0t2 0M3 21l17-2"/>'),
+    "file-plus": ('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z'
+                  'M14 2v6h6M9 14h6m-3-3v6"/>'),
+    "arrow-right": '<path d="M4 12h16m-7-7 7 7-7 7"/>',
+    "arrow-left": '<path d="M20 12H4m7 7-7-7 7-7"/>',
     "book": ('<path d="M12 6Q7 2 2 5v15q5-3 10 1 5-4 10-1V5q-5-3-10 1v15"/>'),
     "globe": ('<circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/>'
               '<path d="M2.5 12h19"/>'),
@@ -190,10 +197,20 @@ def pixmap(name: str, colour: str, size: int = 18,
 
 @lru_cache(maxsize=512)
 def icon(name: str, colour: str, size: int = 18,
-         device_ratio: float = 1.0, stroke_width: float = 2.0) -> QIcon:
+         device_ratio: float = 1.0, stroke_width: float = 2.0,
+         *, spacing: int = 0, rtl: bool = False) -> QIcon:
     """``QIcon`` de un icono, cacheado por nombre, color y tamaño."""
     result = QIcon()
     base = pixmap(name, colour, size, device_ratio, stroke_width)
+    if spacing:
+        # QPushButton no ofrece un ajuste para el espacio entre texto e icono.
+        spaced = QPixmap(base.width() + round(spacing * device_ratio), base.height())
+        spaced.setDevicePixelRatio(device_ratio)
+        spaced.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(spaced)
+        painter.drawPixmap(spacing if rtl else 0, 0, base)
+        painter.end()
+        base = spaced
     result.addPixmap(base, QIcon.Mode.Normal, QIcon.State.Off)
     # Versión atenuada para los botones deshabilitados.
     faded = QPixmap(base.size())
@@ -220,19 +237,18 @@ def app_icon(accent: str, background: str = "#FFFFFF") -> QIcon:
     return result
 
 
-# El plumín y la rúbrica comparten el mismo dibujo en la ventana, el Dock
-# y los paquetes de cada plataforma. Las coordenadas usan una caja de 100 × 100.
+# El plumín y la rúbrica del icono usan una caja de 100 × 100.
 _APP_SVG = b"""<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
   <defs>
     <linearGradient id="tile" x1="24%" y1="0%" x2="61%" y2="100%">
-      <stop stop-color="#7888FF"/>
-      <stop offset=".54" stop-color="#4840EC"/>
-      <stop offset="1" stop-color="#3017AB"/>
+      <stop stop-color="#448AFF"/>
+      <stop offset=".54" stop-color="#124ADB"/>
+      <stop offset="1" stop-color="#032A91"/>
     </linearGradient>
     <linearGradient id="rim" x1="0%" y1="0%" x2="10%" y2="100%">
       <stop stop-color="#FFFFFF" stop-opacity=".5"/>
       <stop offset=".5" stop-color="#CED5FF" stop-opacity=".1"/>
-      <stop offset="1" stop-color="#110353" stop-opacity=".4"/>
+      <stop offset="1" stop-color="#001858" stop-opacity=".4"/>
     </linearGradient>
     <linearGradient id="metal" x1="0%" y1="0%" x2="100%" y2="0%">
       <stop stop-color="#E6EEFF"/>
@@ -289,33 +305,3 @@ def clear_cache() -> None:
     """Olvida los iconos rasterizados. Se llama al cambiar de tema."""
     pixmap.cache_clear()
     icon.cache_clear()
-
-
-def document_illustration(p, ratio: float) -> QPixmap:
-    """Hojas y rúbrica del estado inicial. Las dibujamos a la escala del monitor."""
-    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 128">
-      <circle cx="80" cy="64" r="61" fill="{p.accent_soft}"/>
-      <g stroke="{p.handle}" stroke-width="1.5" stroke-linejoin="round">
-        <rect x="41" y="23" width="69" height="88" rx="8" fill="{p.surface_alt}"
-              transform="rotate(-13 75 67)" stroke-opacity=".45"/>
-        <g transform="rotate(6 87 64)">
-          <path d="M60 14H104L124 34V101Q124 109 116 109H60Q52 109 52 101V22Q52 14 60 14Z"
-                fill="{p.surface}" stroke-opacity=".7"/>
-          <path d="M104 14V28Q104 34 110 34H124" fill="{p.accent_soft}"/>
-          <path d="M66 38H88M66 50H109M66 60H101" stroke-width="4"
-                stroke-linecap="round" stroke="{p.border_strong}"/>
-          <path d="M65 89C82 68 89 62 77 84C64 105 93 71 89 83C85 94 93 83 105 81"
-                stroke-width="2.8" stroke-linecap="round" fill="none"/>
-        </g>
-      </g>
-      <circle cx="122" cy="96" r="19" fill="{p.accent}" stroke="{p.surface}" stroke-width="3"/>
-      <path d="M114 96L120 102L130 90" fill="none" stroke="white" stroke-width="3"
-            stroke-linejoin="round" stroke-linecap="round"/>
-    </svg>"""
-    result = QPixmap(round(160 * ratio), round(128 * ratio))
-    result.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(result)
-    QSvgRenderer(QByteArray(svg.encode())).render(painter)
-    painter.end()
-    result.setDevicePixelRatio(ratio)
-    return result

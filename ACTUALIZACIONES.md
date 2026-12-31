@@ -39,15 +39,15 @@ abrirlo.
    `v`. Se prueban las cuatro plataformas y se verifica el arranque desde el
    paquete extraído con `build/check_release.py`.
 3. Reúne los archivos de los cuatro trabajos y sus respectivos `.sha256`.
-   Para la versión 1.4.0 los nombres son los siguientes.
+   Para la versión 1.5.0 los nombres son los siguientes.
 
-   - `FirmaMasivaPDF-1.4.0-macos-arm64.zip`
-   - `FirmaMasivaPDF-1.4.0-macos-x86_64.zip`
-   - `FirmaMasivaPDF-1.4.0-windows-x86_64.zip`
-   - `FirmaMasivaPDF-1.4.0-linux-x86_64.tar.gz`
+   - `FirmaMasivaPDF-1.5.0-macos-arm64.zip`
+   - `FirmaMasivaPDF-1.5.0-macos-x86_64.zip`
+   - `FirmaMasivaPDF-1.5.0-windows-x86_64.zip`
+   - `FirmaMasivaPDF-1.5.0-linux-x86_64.tar.gz`
 
 4. Crea la [publicación](https://github.com/Capoeira-do-code/firma-masiva-pdfs/releases/new)
-   con etiqueta `v1.4.0` sobre el commit probado. Adjunta todos los paquetes
+   con etiqueta `v1.5.0` sobre el commit probado. Adjunta todos los paquetes
    y sus sumas antes de publicarla como versión estable. Usa una versión
    superior en cada nueva entrega. El canal público se actualiza al publicar.
 

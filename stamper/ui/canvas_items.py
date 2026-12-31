@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (QGraphicsItem, QGraphicsObject,
 
 from .i18n import tr
 from ..core.geometry import PageGeometry, Rect
-from ..core.models import Element, Placement
+from ..core.models import Element, ImageElement, Placement
 from ..core.placement import MIN_SIZE_PT, PlacementEngine
 from . import theme
 
@@ -132,6 +132,8 @@ class ElementItem(QGraphicsObject):
         self._geometry = geometry
         self._natural_aspect = natural_aspect
         self._pixmap: QPixmap | None = None
+        self._reduced: QPixmap | None = None
+        self._reduction_key: tuple[int, int] | None = None
         self._placeholder = tr("Sin imagen")
         self._view_scale = 1.0
         self._grab = Grab.NONE
@@ -175,6 +177,8 @@ class ElementItem(QGraphicsObject):
         self.sync_from_element()
 
     def set_pixmap(self, pixmap: QPixmap | None) -> None:
+        if pixmap is not self._pixmap:
+            self._reduced = None
         self._pixmap = pixmap
         self.update()
 
@@ -254,6 +258,29 @@ class ElementItem(QGraphicsObject):
     def _rotate_point(self) -> QPointF:
         return QPointF(self._size.width() / 2, -self._px(ROTATE_OFFSET))
 
+    def _display_pixmap(self, painter: QPainter, source: QPixmap) -> QPixmap:
+        """Filtra los trazos finos antes de reducirlos en el lienzo."""
+        if not isinstance(self._element, ImageElement):
+            return source
+        # La longitud de cada eje incluye el zoom y el DPR sin depender del giro.
+        transform = painter.deviceTransform()
+        width = self._size.width() * math.hypot(transform.m11(), transform.m12())
+        height = self._size.height() * math.hypot(transform.m21(), transform.m22())
+        ratio = min(source.width() / max(1, width), source.height() / max(1, height))
+        if ratio < 2:
+            return source
+
+        # Una sola copia por elemento. Reducir por potencias de dos permite
+        # reutilizarla al mover el sello y entre pasos de zoom consecutivos.
+        factor = 1 << int(math.log2(ratio))
+        key = (source.cacheKey(), factor)
+        if self._reduced is None or self._reduction_key != key:
+            self._reduced = source.scaled(
+                source.size() / factor, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                Qt.TransformationMode.SmoothTransformation)
+            self._reduction_key = key
+        return self._reduced
+
     def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem,
               widget=None) -> None:
         p = theme.active_palette()
@@ -265,8 +292,8 @@ class ElementItem(QGraphicsObject):
         if self._pixmap is not None and not self._pixmap.isNull():
             painter.save()
             painter.setOpacity(opacity)
-            painter.drawPixmap(body, self._pixmap,
-                               QRectF(self._pixmap.rect()))
+            pixmap = self._display_pixmap(painter, self._pixmap)
+            painter.drawPixmap(body, pixmap, QRectF(pixmap.rect()))
             painter.restore()
         else:
             # Hueco visible cuando el elemento aún no tiene contenido.

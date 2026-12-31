@@ -15,8 +15,13 @@ TOPICS = (
     )),
     ("Colocar una firma", (
         "Pulsa Firma o sello y elige una imagen. También puedes arrastrarla al punto exacto del PDF.",
-        "Mueve la firma con el ratón y arrastra una esquina para cambiar su tamaño. En Posición y tamaño puedes ajustar las medidas.",
+        "Arrastra la firma o usa la cuadrícula de posición. Ajusta el tamaño con el deslizador o arrastrando una esquina.",
         "Para reutilizar una firma, haz doble clic en su miniatura. La firma es visual y no utiliza un certificado digital.",
+    )),
+    ("Crear firma", (
+        "Pulsa Dibujar firma para escribir a mano. Puedes usar una página de PDF o una imagen como fondo.",
+        "Arrastra para recortar. Usa la rueda para ampliar y espacio para mover.",
+        "Activa Incluir fondo para conservar el área elegida. Pulsa Guardar firma para reutilizarla.",
     )),
     ("Importar firmas guardadas", (
         "En Sellos y firmas, pulsa Importar firmas. En Orígenes elige las aplicaciones o añade una carpeta de firmas.",
@@ -24,12 +29,12 @@ TOPICS = (
         "Revisa las miniaturas, marca tus firmas y pulsa Importar. Haz doble clic en una firma de la biblioteca para usarla.",
     )),
     ("Añadir texto o fecha", (
-        "Pulsa Texto o fecha y escribe el contenido de la nueva capa.",
+        "Pulsa Añadir para colocar una firma o un texto. Para editarlo, haz clic sobre él en el PDF.",
         "Usa {date} para insertar la fecha o {filename} para incluir el nombre de cada archivo.",
         "Ajusta la letra y el color. Puedes desmarcar una capa para excluirla de la exportación.",
     )),
     ("Elegir página y posición", (
-        "Selecciona la capa y elige Primera, Última o Concreta en Página. Para repetirla en otra página, duplica la capa.",
+        "En Editar, elige la página. Para repetir la firma en otra página, duplícala y cambia la página de la copia.",
         "Si eliges un número, indica qué hacer con los documentos más cortos.",
         "Pulsa Misma posición para pasar a Por documento. Recorre los PDFs y ajusta cada firma por separado.",
     )),
@@ -40,7 +45,7 @@ TOPICS = (
     )),
     ("Revisar y exportar", (
         "En la barra del visor, pulsa el icono de comparación para ver el resultado. Vuelve a pulsarlo para editar.",
-        "Abre Salida para elegir la carpeta y el nombre de los archivos. Los originales se conservan.",
+        "Abre Opciones de exportación para elegir la carpeta y el nombre de los archivos. Los originales se conservan.",
         "Pulsa Firmar y exportar. Puedes cancelar después del documento actual. Al terminar, revisa el resumen y abre la carpeta.",
     )),
 )

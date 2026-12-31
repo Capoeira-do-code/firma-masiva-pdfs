@@ -25,7 +25,7 @@ ONE_FILE = os.environ.get("STAMPER_ONEFILE", "") == "1"
 
 APP_NAME = "Firma Masiva PDF"
 EXE_NAME = "FirmaMasivaPDF"
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 # --- módulos de Qt y de la biblioteca estándar que no se usan --------------
 EXCLUDES = [
@@ -102,7 +102,8 @@ analysis = Analysis(
     pathex=[str(ROOT)],
     binaries=[],
     datas=[(str(ROOT / "THIRD_PARTY_NOTICES.md"), "."),
-           (str(ROOT / "stamper/ui/locales/*.json"), "stamper/ui/locales")],
+           (str(ROOT / "stamper/ui/locales/*.json"), "stamper/ui/locales"),
+           (str(ROOT / "stamper/ui/assets/*.png"), "stamper/ui/assets")],
     hiddenimports=[
         # PyMuPDF y Pillow se importan de forma dinamica en algunos puntos.
         "pymupdf", "PIL.Image", "PIL.ImageChops", "PIL.PngImagePlugin",

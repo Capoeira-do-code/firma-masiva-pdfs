@@ -25,7 +25,7 @@ from .. import VERSION
 from ..core import images as img_utils
 from ..core.batch import BatchReport, ItemResult
 from ..core.errors import ImageLoadError
-from ..core.geometry import PageGeometry
+from ..core.geometry import PageGeometry, Rect
 from ..core.models import (BatchPlacementMode, Element, FontFamily, ImageElement,
                            OutputConfig, OutputMode, Placement, PositionMode,
                            Template, TextElement, WhiteRemoval)
@@ -508,7 +508,8 @@ class AppController(QObject):
 
     def add_image_element(self, image_path: Path | str, *, name: str | None = None,
                           stamp_id: str | None = None,
-                          pages: PageSelection | None = None) -> ImageElement | None:
+                          pages: PageSelection | None = None,
+                          initial_rect: Rect | None = None) -> ImageElement | None:
         path = Path(image_path)
         try:
             info = img_utils.inspect_image(path)
@@ -529,6 +530,11 @@ class AppController(QObject):
             white = stamp.white_removal.copy()
         placement.height = max(placement.width / info.aspect, 1.0)
         placement.clamp()
+        if initial_rect is not None:
+            # Una firma dibujada sobre la propia página nace en su posición
+            # final. Deshacer y rehacer siguen siendo una sola operación.
+            placement = PlacementEngine.apply_rect(self.default_placement(), initial_rect,
+                                                    self.page_geometry())
 
         element = ImageElement(
             name=name or (stamp.name if stamp else path.stem),
@@ -541,12 +547,12 @@ class AppController(QObject):
         self.settings.remember_folder("last_image_folder", path.parent)
         return element
 
-    def add_text_element(self) -> TextElement:
+    def add_text_element(self, *, pages: PageSelection | None = None) -> TextElement:
         placement = self.default_placement()
         placement.keep_aspect = False
         element = TextElement(name=tr("Texto"), text=tr("Firmado el {date}"),
                               font_size=11.0, placement=placement,
-                              pages=PageSelection())
+                              pages=pages.copy() if pages else PageSelection())
         width, height = self.engine.text_natural_size(element)
         element.placement.width = width
         element.placement.height = height
@@ -604,9 +610,9 @@ class AppController(QObject):
         self.undo_stack.push(ReorderElementsCommand(self, current, target))
 
     # --- cambios de propiedades ---------------------------------------
-    def _push_snapshot(self, before: Element, after: Element, text: str) -> None:
-        self.replace_element(after)
-        self.undo_stack.push(ElementSnapshotCommand(self, before, after, text))
+    def _push_snapshot(self, before: Element, after: Element, text: str,
+                       *, typing: bool = False) -> None:
+        self.undo_stack.push(ElementSnapshotCommand(self, before, after, text, typing=typing))
 
     def commit_placement(self, element_id: str, placement: Placement,
                          *, before: Placement | None = None,
@@ -651,7 +657,7 @@ class AppController(QObject):
         after.placement.height = height
         if after.name in (tr("Texto"), before.describe()):
             after.name = after.describe() or tr("Texto")
-        self._push_snapshot(before, after, tr("Editar el texto"))
+        self._push_snapshot(before, after, tr("Editar el texto"), typing=True)
 
     def update_font(self, element_id: str, family: FontFamily, size: float,
                     bold: bool, italic: bool) -> None:
@@ -811,7 +817,7 @@ class AppController(QObject):
         return stamp.id
 
     def apply_stamp(self, stamp_id: str, *, page_number: int | None = None,
-                    force_new: bool = False) -> ImageElement | None:
+                    force_new: bool = False, initial_rect: Rect | None = None) -> ImageElement | None:
         """Usa un sello y, si se indica, lo vincula a la página visible.
 
         ``force_new`` se usa al arrastrar desde la biblioteca: soltar siempre
@@ -828,7 +834,7 @@ class AppController(QObject):
                  if page_number is not None else None)
         selected = self.selected
         target: ImageElement | None
-        if isinstance(selected, ImageElement) and not force_new:
+        if isinstance(selected, ImageElement) and not force_new and initial_rect is None:
             before = selected.copy()
             after = selected.copy()
             after.image_path = str(stamp.path())
@@ -844,7 +850,8 @@ class AppController(QObject):
             target = self.element(after.id)  # instantánea ya sustituida
         else:
             target = self.add_image_element(
-                stamp.path(), name=stamp.name, stamp_id=stamp.id, pages=pages)
+                stamp.path(), name=stamp.name, stamp_id=stamp.id, pages=pages,
+                initial_rect=initial_rect)
         self.library.remember_use(stamp.id)
         return target
 

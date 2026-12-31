@@ -9,7 +9,7 @@ GitHub se usa únicamente para las actualizaciones automáticas opcionales.
 
 - Windows 10/11 · macOS · Linux
 - Interfaz nativa de escritorio con PySide6 y Qt
-- 50 idiomas y variantes, con un tutorial de siete temas (F1)
+- 50 idiomas y variantes, con un tutorial de ocho temas (F1)
 - Importación de firmas de otras aplicaciones y carpetas configurables
 - **Los originales nunca se sobrescriben**
 
@@ -25,6 +25,7 @@ GitHub se usa únicamente para las actualizaciones automáticas opcionales.
 - [Qué hace](#qué-hace)
 - [Instalación](#instalación)
 - [Cómo se usa](#cómo-se-usa)
+- [Dibujar una firma y guardarla](#dibujar-una-firma-y-guardarla)
 - [Importar firmas de otras aplicaciones](#importar-firmas-de-otras-aplicaciones)
 - [Atajos de teclado](#atajos-de-teclado)
 - [Cómo se garantiza que el sello cae donde tú lo pones](#cómo-se-garantiza-que-el-sello-cae-donde-tú-lo-pones)
@@ -45,7 +46,7 @@ GitHub se usa únicamente para las actualizaciones automáticas opcionales.
 2. Arrastras una carpeta con 120 PDFs.
 3. Eliges tu plantilla «Firma empresa».
 4. Haces clic en dos o tres documentos de la lista para ver cómo va a quedar.
-5. Pulsas **Procesar 120 PDFs**.
+5. Pulsas **Firmar y exportar 120 PDFs**.
 6. Se generan `documento1_firmado.pdf`, `documento2_firmado.pdf`, …
 7. Pulsas **Abrir carpeta**.
 
@@ -68,19 +69,17 @@ GitHub se usa únicamente para las actualizaciones automáticas opcionales.
 - Cambio de página con indicador «Página X de Y»
 - Nítido en pantallas Retina y con escalado al 125 %, 150 % y 200 %
 
-**Colocación**
-- Arrastrar, redimensionar desde las ocho asas y girar con la asa superior
-- Guías inteligentes con enganche al centro, a los bordes, a los márgenes
-  habituales y a los demás elementos
-- Dos modos de posición: **relativa** (porcentaje de la página) o
-  **ancla + márgenes** (por ejemplo: abajo derecha, 18 mm y 14 mm)
-- Tamaño fijo en milímetros o proporcional al ancho de la página
-- Opacidad, giro libre, mantener proporción, centrar
-- Medidas en mm, cm, pulgadas o puntos, a elección
-
-**Elementos (capas)**
-- Varias imágenes y textos a la vez, con orden de capas y casilla para
-  activar o desactivar cada uno
+**Añadir y editar**
+- Abre un PDF y dibuja una firma, elige una imagen o escribe un texto.
+  **Añadir** conserva lo que ya hay en el documento.
+- Pulsa una firma en el PDF para editarla. Cada fila de **Editar** muestra
+  la miniatura, el nombre y la página. La casilla indica si se exportará.
+- Puedes duplicar, renombrar y eliminar elementos o cambiar su orden con
+  las flechas y arrastrando la fila.
+- Arrastra la firma o elige uno de los nueve puntos de **Posición**.
+  Regula el **Tamaño** con el deslizador o arrastrando una esquina.
+- En **Ajustes avanzados** puedes precisar los márgenes, el tamaño, el
+  giro y la opacidad. Las unidades se eligen en Configuración.
 - Textos con variables que se resuelven al procesar: `{date}`, `{time}`,
   `{datetime}`, `{filename}`, `{page}`, `{pages}`, `{index}`, `{count}`…
 - El texto se escribe como **texto vectorial**: sigue siendo seleccionable y
@@ -96,15 +95,15 @@ GitHub se usa únicamente para las actualizaciones automáticas opcionales.
 - Cada sello recuerda su tamaño, su opacidad y la última posición usada
 
 **Página**
-- Cada elemento se aplica a **una sola página**: primera, última o un número
-  concreto. Para firmar en varias páginas se añade otro elemento, que queda a
-  la vista en la lista de capas
-- El visor muestra el sello **solo en la página donde se va a estampar**: si
-  cambias de página, desaparece y la franja inferior te dice por qué
-- Si un documento no llega a la página pedida puedes **omitirlo con aviso** o
-  **usar su última página**; nunca rompe el lote
+- Cada firma o texto se aplica a una página de cada PDF. Para repetirlo en
+  otra, duplica el elemento y elige una página para la copia.
+- Al cambiar de hoja puedes volver con **Ver página** o trasladar la firma
+  con **Mover aquí**. Las flechas del visor solo sirven para navegar.
+- Si falta esa página en algún documento, puedes omitir el elemento con
+  aviso o usar la última página. Si hay otros elementos aplicables, se
+  conservan en la exportación.
 
-**Salida**
+**Opciones de exportación**
 - Carpeta específica o junto al original, con subcarpeta opcional
 - Plantilla de nombre configurable: `{filename}_firmado`,
   `{filename}_SELLADO_{date}`…
@@ -184,11 +183,17 @@ python main.py contrato1.pdf contrato2.pdf
 ## Cómo se usa
 
 Abre **Tutorial** en la barra superior o pulsa **F1**. Puedes mantener la guía
-abierta mientras practicas. Los siete temas explican cómo añadir documentos,
+abierta mientras practicas. Los ocho temas explican cómo añadir documentos,
 colocar o importar firmas, insertar texto o fechas, elegir la página y la posición,
 guardar una plantilla y revisar el resultado antes de exportar.
 
-**Idioma** abre un buscador en la barra superior. Escribe el nombre en español,
+Desde la portada puedes consultar **Lotes recientes**, abrir **Plantillas** o
+entrar en **Sellos y firmas**. Para preparar una firma antes de añadir los PDFs,
+selecciónala y pulsa **Usar este sello**. Pulsa **Esc** para volver a la portada
+sin elegir ninguna.
+
+Pulsa el código de idioma de la barra superior, por ejemplo **ES**, para abrir
+el buscador. Escribe el nombre en español,
 en inglés o en el propio idioma, o busca por código. Hay 50 opciones, entre
 ellas catalán, euskera, gallego, portugués de Brasil y de Portugal, y chino
 simplificado y tradicional. Para árabe, hebreo, persa y urdu, los paneles se
@@ -202,31 +207,47 @@ Las traducciones están incluidas en la app y funcionan sin conexión. El cambio
 solo afecta a la interfaz. Tus PDF, plantillas y textos mantienen su contenido.
 
 1. **Añade documentos.** Arrastra PDFs o una carpeta sobre la ventana, o usa
-   los botones *Elegir PDFs* y *Carpeta*.
-2. **Añade tu firma.** Pulsa *Firma o sello* en el panel de la derecha, o
-   arrastra la imagen sobre la ventana, o pégala con `Ctrl/Cmd+V`. Queda
-   guardada en la biblioteca para la próxima vez.
-3. **Colócala.** Arrástrala sobre el documento y ajusta el tamaño desde las
-   esquinas. Las guías rosas te avisan cuando está centrada o alineada.
-   En el inspector puedes escribir las medidas exactas en milímetros.
-4. **Elige la página.** Selecciona la capa y abre *Página* en el panel derecho.
-   Elige la primera página, la última o una concreta. También puedes hacer clic
-   derecho sobre el sello para asignarlo a la página visible. Para repetirlo en
-   otra página, duplica la capa.
-5. **Elige el patrón de nombre** en la tarjeta *Salida*. Justo debajo verás un
-   ejemplo del nombre que se va a generar. La carpeta puedes elegirla ahí o
-   dejar que te la pregunte al firmar.
-6. **Elige el modo del lote.** *Misma posición* reutiliza la colocación en todos
-   los PDFs. En *Por documento*, selecciona cada PDF de la izquierda y mueve la
-   firma: cada uno recuerda su posición, tamaño y página. Para ver el resultado
-   exacto, activa *Vista previa final*.
+   los botones *Elegir PDFs* y *Abrir carpeta*.
+2. **Añade tu firma.** Abre la página donde quieres firmar y pulsa
+   *Dibujar firma* o *Firma o sello*. Para reutilizar una firma guardada,
+   elige su miniatura y pulsa *Añadir al documento*.
+3. **Colócala.** Mueve la firma con el ratón o elige uno de los nueve
+   puntos de *Posición*. Ajusta su tamaño con el deslizador o desde las
+   esquinas. Las medidas exactas están en *Ajustes avanzados*.
+4. **Elige la página.** Cuando haya varias hojas, elige *Primera*, *Última*
+   u *Otra…* para escribir el número. Para insertar otro elemento pulsa
+   *Añadir*. Para sustituir una firma existente, selecciónala y pulsa *Cambiar*.
+5. **Elige el destino.** En *Opciones de exportación* puedes configurar el
+   nombre del archivo y la carpeta, o elegir la carpeta al firmar.
+6. **Revisa el lote.** *Misma posición* aplica la misma colocación a todos
+   los PDF. En *Por documento* cada uno recuerda su posición, tamaño y
+   página. Comprueba el resultado en *Ver → Vista previa*.
 7. **Firma y exporta.** El botón indica cuántos documentos va a tratar.
 8. **Guarda la plantilla** con `Ctrl/Cmd+S` para no repetir nada mañana.
 
+### Dibujar una firma y guardarla
+
+1. Pulsa **Dibujar firma** en el editor o abre **Sellos y firmas** desde la portada.
+2. Escribe con el ratón o con un lápiz digital. Puedes cambiar el color y el
+   grosor entre trazos y deshacer los últimos cambios.
+3. Para firmar sobre un archivo, elige **PDF o imagen** o arrástralo al lienzo.
+   **Documento** abre la página actual del PDF que ya tienes en el editor.
+   Las flechas permiten cambiar de página. Usa la rueda para ampliar y
+   mantén pulsada la barra espaciadora al arrastrar para mover el papel.
+4. Si necesitas una zona concreta, activa **Recortar**, arrastra un rectángulo
+   y ajusta las esquinas. Vuelve a pulsar **Recortar** para seguir escribiendo.
+5. Comprueba **Vista previa**. Con **Incluir fondo** se guarda el área elegida
+   o la página completa si no hay recorte. Para los PDF esta opción empieza
+   desactivada. Sin ella se guardan solo los trazos sobre fondo transparente.
+6. Escribe un nombre y pulsa **Guardar firma**. Se guarda un PNG en la
+   biblioteca local. Con **Añadir al documento** se coloca como una capa nueva
+   en la página actual. Si has dibujado sobre **Documento** y guardas solo
+   la tinta, la capa aparece donde firmaste. El archivo original permanece intacto.
+
 ### Importar firmas de otras aplicaciones
 
-1. Pulsa **Sellos y firmas → Importar firmas…**. También puedes abrirlo desde
-   **Configuración → Firmas y sellos**. La búsqueda comienza al abrir el importador.
+1. Pulsa **Importar firmas** en la portada o en el panel **Sellos y firmas**.
+   También está en **Configuración → Firmas y sellos**. La búsqueda comienza al abrir el importador.
 2. En **Orígenes**, marca las aplicaciones que quieras consultar o añade las
    carpetas donde guardes tus firmas. Pulsa **Guardar** para repetir la búsqueda.
    La aplicación recuerda la selección para la próxima vez. Quitar una carpeta
@@ -292,12 +313,23 @@ actual.
 
 ## Atajos de teclado
 
+En macOS, **Archivo**, **Edición**, **Selección**, **Insertar**, **Ver** y
+**Ayuda** aparecen en la barra superior del sistema. En Windows y Linux
+están en la ventana. Si estás escribiendo, los comandos de edición actúan
+sobre el campo de texto. En el visor puedes usar el menú **Selección** para
+duplicar o centrar la firma y cambiar la página de destino.
+
 | Atajo | Acción |
 |---|---|
 | `F1` | Abrir el tutorial |
 | `Ctrl/Cmd + O` | Añadir PDFs |
 | `Ctrl/Cmd + Shift + O` | Añadir una carpeta |
 | `Ctrl/Cmd + S` | Plantillas (guardar la configuración actual) |
+| `Ctrl/Cmd + Shift + D` | Dibujar firma |
+| `Ctrl/Cmd + Shift + I` | Añadir una firma o un sello desde un archivo |
+| `Ctrl/Cmd + Shift + T` | Insertar texto o fecha en la página visible |
+| `Ctrl/Cmd + D` | Duplicar el elemento seleccionado |
+| `Ctrl/Cmd + Shift + P` | Alternar la vista previa final |
 | `Ctrl/Cmd + V` | Pegar una imagen del portapapeles como sello |
 | `Ctrl/Cmd + Z` | Deshacer |
 | `Ctrl/Cmd + Shift + Z` | Rehacer |
@@ -485,8 +517,12 @@ firma-masiva-pdfs/
 │       ├── translations.py     textos en español, inglés y portugués
 │       ├── locales/            catálogos JSON de los demás idiomas
 │       ├── language_dialog.py  selector de idioma con búsqueda
+│       ├── menus.py            barra de menús y acciones según el foco
 │       ├── tutorial.py         guía por tareas accesible con F1
 │       ├── signature_dialog.py previsualización y selección de firmas
+│       ├── ink_dialog.py       creación de firmas con vista previa
+│       ├── ink_canvas.py       trazos, presión, zoom y recorte
+│       ├── ink_io.py           carga de fondos y guardado en la biblioteca
 │       ├── theme.py            paleta y hoja de estilos claro/oscuro
 │       ├── icons.py            iconos SVG generados en memoria
 │       ├── widgets.py          componentes reutilizables
@@ -498,7 +534,7 @@ firma-masiva-pdfs/
 │       ├── workers.py          hilos de renderizado, metadatos, updates y lote
 │       ├── dialogs.py          fondo blanco, registro, errores, plantillas…
 │       ├── main_window.py      la ventana
-│       └── panels/             documentos, elementos, inspector, página, salida, sellos, progreso
+│       └── panels/             portada, documentos, elementos, inspector, página, salida, sellos, progreso
 ├── tests/                      más de 400 tests
 └── build/                      iconos, spec de PyInstaller y scripts
 ```

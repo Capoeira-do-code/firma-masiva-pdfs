@@ -184,6 +184,85 @@ def test_folder_discovery_adds_results_before_the_scan_finishes(
     assert wait_for(qapp, lambda: not window.documents_panel._discovery_active)
 
 
+def test_start_accepts_a_drop_on_the_cover_and_returns_after_clear(qapp, window, workspace):
+    from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+    from PySide6.QtGui import QDragEnterEvent, QDropEvent
+
+    central = window.centralWidget()
+    assert window.start.isVisible() and window.cover.isVisible()
+    assert not window.cover.image.isNull()
+    assert not window.splitter.isVisible() and not window.footer.isVisible()
+    assert central.acceptDrops()
+    point = window.cover.geometry().center()
+    data = QMimeData()
+    data.setUrls([QUrl.fromLocalFile(str(workspace["documents"][0]))])
+    args = (Qt.DropAction.CopyAction, data, Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier)
+    enter = QDragEnterEvent(point, *args)
+    qapp.sendEvent(central, enter)
+    assert enter.isAccepted() and central.property("dragging")
+    drop = QDropEvent(QPointF(point), *args)
+    qapp.sendEvent(central, drop)
+    assert drop.isAccepted() and not central.property("dragging")
+    assert wait_for(qapp, lambda: window.controller.documents.usable_count == 1)
+    assert window.splitter.isVisible() and window.footer.isVisible()
+    assert not window.cover.isVisible() and not central.acceptDrops()
+    window.controller.documents.clear()
+    assert wait_for(qapp, window.start.isVisible)
+    assert central.acceptDrops()
+
+
+def test_start_library_uses_one_stamp_before_opening_pdfs(qapp, window, workspace):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    controller = window.controller
+    panel = window.stamps_panel
+    QTest.mouseClick(window.start.library, Qt.MouseButton.LeftButton)
+    assert window.library_view.isVisible() and window.cover.isVisible()
+    assert panel.isVisible() and not window.use_stamp_button.isEnabled()
+    pump(qapp, rounds=3)
+    QTest.keyClick(panel.import_button, Qt.Key.Key_Escape)
+    assert wait_for(qapp, window.start.isVisible, timeout=1)
+    stamp_id = controller.add_stamp_files([workspace["marker"]])[0]
+    window.start.library.click()
+    panel.select(stamp_id)
+    assert window.use_stamp_button.isEnabled()
+    window.use_stamp_button.click()
+    assert controller.selected.stamp_id == stamp_id
+    assert window.splitter.isVisible() and not window.library_view.isVisible()
+    assert window.inspector_layout.indexOf(panel) >= 0
+    assert window.canvas_stack.currentIndex() == 0
+    controller.add_paths(workspace["documents"][:1])
+    assert wait_for(qapp, lambda: window.canvas_stack.currentIndex() == 1)
+    assert controller.selected.stamp_id == stamp_id
+
+
+def test_start_remembers_subfolders_and_editor_widths_after_language_change(qapp, window,
+                                                                            workspace):
+    value = not window.start.subfolders.isChecked()
+    window.start.subfolders.click()
+    assert window.controller.settings.include_subfolders == value
+    assert window.documents_panel.include_subfolders() == value
+    sizes = [276, 650, 404]
+    window.controller.settings.update({"splitter_sizes": sizes})
+    window._restore_state()
+    try:
+        window.language_combo.setCurrentIndex(window.language_combo.findData("en"))
+        pump(qapp, rounds=3)
+        assert window.start.files.text() == "Choose PDFs"
+        assert window.start.subfolders.isChecked() == value
+        window._save_state()
+        assert window.controller.settings.get("splitter_sizes") == sizes
+        window.controller.add_paths(workspace["documents"][:1])
+        assert wait_for(qapp, window.splitter.isVisible)
+        window.documents_panel._subfolders.click()
+        assert window.start.subfolders.isChecked() != value
+        assert window.controller.settings.include_subfolders != value
+    finally:
+        window.language_combo.setCurrentIndex(window.language_combo.findData("es"))
+
+
 def test_selecting_a_document_shows_the_page(qapp, window, workspace):
     controller = window.controller
     controller.add_paths([str(workspace["sources"])])
@@ -1005,7 +1084,8 @@ def test_preview_page_action_can_send_stamp_to_last_page(
 
 
 def test_right_panel_is_compact_and_progress_has_a_backdrop(qapp, window):
-    assert window.elements_panel.title_label.text() == "CAPAS DEL DOCUMENTO"
+    assert window.elements_panel.title_label.text() == "En el PDF"
+    assert not window.editor_switch.isVisible()
     assert window.output_panel.is_collapsed()
     assert window.inspector_panel._geometry_card.is_collapsed()
     assert not window.pages_panel.isVisible()
@@ -1440,6 +1520,142 @@ def test_update_defers_if_user_started_work_during_restart_timer(window, workspa
     window._pending_update = None
 
 
+def _write_signature(canvas):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    at = canvas.rect().center()
+    QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=at - QPoint(56, 0))
+    QTest.mouseMove(canvas, at + QPoint(0, -23))
+    QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=at + QPoint(56, 2))
+
+
+def test_draw_signature_places_new_layer_and_signs_batch(qapp, window, workspace):
+    from PIL import Image
+    from PySide6.QtCore import QTimer
+    from stamper.ui.ink_dialog import InkDialog
+
+    c = window.controller
+    originals = [p.read_bytes() for p in workspace["documents"]]
+    c.add_paths(workspace["documents"])
+    assert wait_for(qapp, lambda: c.documents.usable_count == 4)
+    previous = c.apply_stamp(c.add_stamp_files([workspace["marker"]])[0])
+    c.set_page_index(1)
+    results = []
+
+    def sign():
+        dialog = QApplication.activeModalWidget()
+        if isinstance(dialog, InkDialog):
+            results.append((dialog.place_after.isChecked(), dialog.save_button.isEnabled()))
+            dialog.name.setText("Azul")
+            dialog.document_button.click()
+            if wait_for(qapp, lambda: dialog._load_job is None, timeout=4):
+                _write_signature(dialog.canvas)
+                dialog.save_button.click()
+
+    guard = QTimer(window, singleShot=True)
+    guard.timeout.connect(lambda: QApplication.activeModalWidget().done(0)
+                          if QApplication.activeModalWidget() else None)
+    guard.start(8000)
+    QTimer.singleShot(40, sign)
+    window.insert_panel.draw.click()
+    guard.stop()
+    assert results == [(True, False)]
+    assert len(c.elements) == len(c.library) == 2
+    assert c.element(previous.id).image_path == previous.image_path
+    assert c.selected.id != previous.id
+    assert c.selected.pages.page_number == 2
+    page = c.page_geometry()
+    position = PlacementEngine.resolve(c.selected.placement, page, c.natural_aspect(c.selected))
+    assert position.center_x / page.width == pytest.approx(.5, abs=.015)
+    assert position.center_y / page.height == pytest.approx(.5, abs=.055)
+    stamp = c.library.get(c.selected.stamp_id)
+    assert stamp.name == "Azul" and stamp.exists()
+    with Image.open(stamp.path()) as image:
+        assert image.getchannel("A").getextrema() == (0, 255)
+        assert image.width > image.height
+    c.undo_stack.undo()
+    assert len(c.elements) == 1 and stamp.exists()
+    c.undo_stack.redo()
+    c.set_output_folder(workspace["output"])
+    assert c.start_batch()
+    assert wait_for(qapp, lambda: not c.batch_running)
+    assert len(list(workspace["output"].glob("*.pdf"))) == 4
+    assert [p.read_bytes() for p in workspace["documents"]] == originals
+
+
+def test_draw_on_current_pdf_crop_save_and_switch_pages(qapp, window, workspace, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from PySide6.QtGui import QImage
+    from stamper.ui.ink_dialog import InkDialog
+
+    c = window.controller
+    source = workspace["documents"][1]
+    original = source.read_bytes()
+    dialog = InkDialog(c.library, c.pdf_pool, window, document=source, page_index=1)
+    dialog.show()
+    dialog.document_button.click()
+    assert wait_for(qapp, lambda: dialog.previous.isEnabled() and dialog._load_job is None)
+    assert dialog.page.text() == "Página 2 de 2"
+    assert not dialog.include_base.isChecked()
+    dialog.previous.click()
+    assert wait_for(qapp, lambda: dialog.page.text() == "Página 1 de 2")
+    _write_signature(dialog.canvas)
+    assert dialog.save_button.isEnabled()
+    ink = dialog.canvas.export_image(False)
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Cancel)
+    dialog.next.click()
+    assert dialog.canvas.export_image(False) == ink and dialog._load_job is None
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Discard)
+    dialog.load_base(workspace["broken"])
+    assert wait_for(qapp, lambda: dialog._load_job is None)
+    assert dialog.canvas.export_image(False) == ink and dialog._source == source
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    dialog.crop_button.click()
+    center = dialog.canvas.rect().center()
+    QTest.mousePress(dialog.canvas, Qt.MouseButton.LeftButton, pos=center - QPoint(75, 38))
+    QTest.mouseRelease(dialog.canvas, Qt.MouseButton.LeftButton, pos=center + QPoint(75, 38))
+    assert dialog.canvas.has_crop and dialog.include_base.isChecked()
+    expected = dialog.canvas.export_image(True)
+    dialog.place_after.setChecked(False)
+    dialog.save_button.click()
+    assert wait_for(qapp, lambda: not dialog.isVisible())
+    assert dialog.stamp is not None
+    actual = QImage(str(dialog.stamp.path()))
+    assert actual.size() == expected.size() and actual.pixelColor(0, 0).alpha() == 255
+    assert source.read_bytes() == original
+    dialog.deleteLater()
+
+
+def test_signature_picture_can_be_saved_whole_or_as_ink(qapp, window, workspace):
+    from PySide6.QtGui import QImage
+    from stamper.ui.ink_dialog import InkDialog
+
+    c = window.controller
+    source = workspace["marker"]
+    before = source.read_bytes()
+    dialog = InkDialog(c.library, c.pdf_pool, window)
+    dialog.show()
+    dialog.load_base(workspace["documents"][0])
+    dialog.load_base(source)  # Una respuesta anterior no debe cambiar la base.
+    assert wait_for(qapp, lambda: dialog._source == source)
+    assert dialog.include_base.isChecked() and not dialog.place_after.isVisible()
+    _write_signature(dialog.canvas)
+    expected = dialog.canvas.export_image(True)
+    assert expected.size() == QImage(str(source)).size()
+    dialog.include_base.click()
+    assert dialog.canvas.export_image(False).size() != expected.size()
+    dialog.include_base.click()
+    dialog.save_button.click()
+    assert wait_for(qapp, lambda: dialog.stamp is not None)
+    saved = QImage(str(dialog.stamp.path())).convertToFormat(expected.format())
+    assert saved == expected
+    assert source.read_bytes() == before and not c.elements
+    dialog.deleteLater()
+
+
 def test_import_signatures_from_panel_and_export(qapp, window, workspace, monkeypatch):
     from PySide6.QtCore import QTimer, Qt
     from stamper.services import signature_import as si
@@ -1612,3 +1828,141 @@ def test_language_search_and_rtl_keep_canvas_coordinates(qapp, window):
     finally:
         window.language_combo.setCurrentIndex(window.language_combo.findData("es"))
     assert window.layoutDirection() == Qt.LayoutDirection.LeftToRight
+
+
+def test_add_edit_and_page_navigation_keep_signatures_independent(qapp, window, workspace):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from stamper.ui.panels.elements_panel import PAGE_ROLE
+
+    c = window.controller
+    c.add_paths(workspace["documents"][:1])
+    assert wait_for(qapp, lambda: c.documents.usable_count == 1)
+    stamp = c.add_stamp_files([workspace["marker"]])[0]
+    assert window.insert_panel.isVisible() and not window.editor_switch.isVisible()
+    window.stamps_panel.select(stamp)
+    window.stamps_panel.use_button.click()
+    pump(qapp, 3)
+    first = c.selected
+    assert first.pages.scope is PageScope.FIRST
+    assert window.editor_switch.edit.isChecked()
+    assert window.inspector_panel.quick.isVisible()
+    assert not window.insert_panel.isVisible() and not window.stamps_panel.isVisible()
+
+    panel = window.pages_panel
+    window.next_page_button.click()
+    assert c.page_index == 1 and panel.move_button.isVisible()
+    assert not window.inspector_panel.quick.isVisible()
+    before = first.to_dict()
+    window._nudge(4, 5)
+    window._delete_selected_element()
+    assert c.selected.to_dict() == before
+    panel.view_button.click()
+    assert c.page_index == 0 and not panel.move_button.isVisible()
+    window.next_page_button.click()
+    rows = window.elements_panel.list
+    QTest.mouseClick(rows.viewport(), Qt.MouseButton.LeftButton,
+                     pos=rows.visualItemRect(rows.item(0)).center())
+    assert c.page_index == 0
+
+    window.next_page_button.click()
+    window.editor_switch.add.click()
+    assert c.selected is None and window.stamps_panel.isVisible()
+    window.stamps_panel.use_button.click()
+    assert len(c.elements) == 2 and c.element(first.id).to_dict() == before
+    assert c.selected.pages == PageSelection(PageScope.SPECIFIC, 2)
+    assert rows.item(0).data(PAGE_ROLE) == "Página 2"
+    assert rows.item(1).data(PAGE_ROLE) == "Página 1"
+    assert not panel._policy_holder.isVisible()
+    window.prev_page_button.click()
+    panel.move_button.click()
+    assert c.page_index == 0 and c.selected.pages.scope is PageScope.FIRST
+    c.undo_stack.undo()
+    assert c.selected.pages.page_number == 2 and c.page_index == 1
+    window.editor_switch.add.click()
+    window.insert_panel.text.click()
+    assert c.selected.pages.page_number == 2 and c.page_index == 1
+    assert window.inspector_panel._text_edit.textCursor().hasSelection()
+    window.inspector_panel.insert_variable.menu().actions()[-1].trigger()
+    assert c.selected.text == "{page}"
+    assert window.elements_panel.list.count() == 3
+
+
+def test_page_rule_and_short_document_controls_follow_the_batch(qapp, window, workspace):
+    c = window.controller
+    one_page = make_pdf(workspace["sources"] / "solo.pdf", pages=1)
+    c.add_paths([one_page])
+    assert wait_for(qapp, lambda: c.documents.usable_count == 1)
+    c.add_text_element()
+    panel = window.pages_panel
+    assert not panel.isVisible() and not window.placement_mode_button.isVisible()
+    c.add_paths(workspace["documents"][:1])
+    assert wait_for(qapp, lambda: c.documents.usable_count == 2)
+    assert panel.isVisible() and window.placement_mode_button.isVisible()
+    window.documents_panel.select_row(1)
+    panel._scope._group.button(1).click()
+    assert c.page_index == 1
+    panel._scope._group.button(2).click()
+    assert c.page_index == 1 and panel._number.isVisible()
+    assert panel._number.value() == 2 and panel._policy_holder.isVisible()
+    assert not panel._hint.isVisible()
+    window.documents_panel.select_row(0)
+    assert panel._hint.isVisible() and panel.move_button.isVisible()
+    assert not panel.view_button.isVisible()
+    panel._policy.setCurrentIndex(1)
+    assert not panel.move_button.isVisible() and window.inspector_panel.quick.isVisible()
+    c.documents.remove_rows([0])
+    assert c.documents.shortest_page_count() == 2
+    assert not panel._policy_holder.isVisible()
+
+
+def test_editor_uses_current_document_values_and_undo_separates_gestures(qapp, window, workspace):
+    c = window.controller
+    c.add_paths(workspace["documents"][:2])
+    assert wait_for(qapp, lambda: c.documents.usable_count == 2)
+    window.documents_panel.select_row(0)
+    c.add_image_element(workspace["marker"])
+    c.set_placement_mode(BatchPlacementMode.PER_DOCUMENT)
+    panel = window.pages_panel
+    inspector = window.inspector_panel
+    old_width = inspector.quick.value.text()
+    panel._scope._group.button(1).click()
+    inspector.quick.page.points[Anchor.TOP_LEFT].click()
+    aligned = c.selected.placement.to_dict()
+    inspector.quick.larger.click()
+    assert inspector.quick.value.text() != old_width
+    c.undo_stack.undo()
+    assert c.selected.placement.to_dict() == aligned
+    c.undo_stack.redo()
+    new_width = inspector.quick.value.text()
+    window.documents_panel.select_row(1)
+    assert panel.current_selection().scope is PageScope.FIRST
+    panel.view_button.click()
+    assert inspector.quick.value.text() == old_width
+    window.documents_panel.select_row(0)
+    assert panel.current_selection().scope is PageScope.LAST
+    panel.view_button.click()
+    assert c.page_index == 1 and inspector.quick.value.text() == new_width
+    inspector._geometry_card.set_collapsed(False)
+    before = PlacementEngine.resolve(c.selected.placement, c.page_geometry())
+    inspector._anchor.setCurrentIndex(inspector._anchor.findData(Anchor.BOTTOM_RIGHT.value))
+    inspector._anchor.activated.emit(inspector._anchor.currentIndex())
+    after = PlacementEngine.resolve(c.selected.placement, c.page_geometry())
+    assert before.rounded(3) == after.rounded(3)
+    assert c.selected.placement.anchor == Anchor.BOTTOM_RIGHT
+
+
+def test_item_checkbox_changes_inclusion_and_can_restore_it(qapp, window, workspace):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    c = window.controller
+    c.add_image_element(workspace["marker"])
+    pump(qapp, 3)
+    rows = window.elements_panel.list
+    for active in (False, True):
+        pos = QPoint(16, rows.visualItemRect(rows.item(0)).center().y())
+        QTest.mouseClick(rows.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+        pump(qapp, 3)
+        assert c.selected.enabled is active
+        assert window.inspector_panel.quick.isVisible() is active
+        assert bool(c.active_elements) is active

@@ -86,6 +86,8 @@ def run(argv: list[str] | None = None, *, smoke_test: bool = False) -> int:
     window.show()
     if smoke_test:
         from PySide6.QtCore import QTimer
+        if window.cover.image.isNull():
+            raise RuntimeError("Falta la imagen de portada")
         QTimer.singleShot(100, window.close)
 
     # Los PDFs pasados por la línea de órdenes se añaden a la lista, lo que

@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QItemSelectionModel, QModelIndex, QPoint, Qt, Signal
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QFontMetrics, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFrame, QHBoxLayout,
                                QLabel, QListView, QMenu, QStackedWidget,
                                QVBoxLayout, QWidget)
@@ -18,8 +18,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFrame, QHBoxLayout
 from ..i18n import tr
 from ...core.batch import ItemStatus
 from ..documents_model import DocumentDelegate, DocumentEntry, DocumentsModel
-from ..theme import Space
-from ..widgets import (Hint, IconButton, LabeledButton, SectionTitle,
+from ..theme import Space, display_font
+from ..widgets import (Hint, IconButton, LabeledButton,
                        Separator)
 
 
@@ -35,7 +35,7 @@ class DocumentsPanel(QFrame):
     subfolders_toggled = Signal(bool)
     cleared = Signal()
 
-    def __init__(self, model: DocumentsModel, parent: QWidget | None = None) -> None:
+    def __init__(self, model: DocumentsModel, parent: QWidget | None = None, *, pool=None) -> None:
         super().__init__(parent)
         self.setObjectName("Sidebar")
         self.setAcceptDrops(True)
@@ -45,17 +45,20 @@ class DocumentsPanel(QFrame):
         self._discovery_folders = 0
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(Space.MD, Space.MD, Space.MD, Space.MD)
-        layout.setSpacing(Space.SM)
+        layout.setContentsMargins(Space.MD, Space.LG, Space.MD, Space.LG)
+        layout.setSpacing(Space.MD)
 
         # --- cabecera -------------------------------------------------
         header = QHBoxLayout()
         header.setSpacing(Space.SM)
-        header.addWidget(SectionTitle(tr("Documentos")))
-        header.addStretch(1)
+        self.title = QLabel(tr("Documentos"))
+        self._title_width = QFontMetrics(display_font(25)).horizontalAdvance(self.title.text())
+        header.addSpacing(3)
+        header.addWidget(self.title)
         self._count_label = QLabel("0")
         self._count_label.setObjectName("Count")
         header.addWidget(self._count_label)
+        header.addStretch(1)
         self._clear_button = IconButton("trash", tr("Vaciar la lista"), self,
                                        button_size=26, size=15)
         self._clear_button.clicked.connect(self._confirm_clear)
@@ -64,7 +67,7 @@ class DocumentsPanel(QFrame):
 
         # --- acciones -------------------------------------------------
         actions = QHBoxLayout()
-        actions.setSpacing(Space.XS)
+        actions.setSpacing(Space.SM)
         self._add_files = LabeledButton("plus", "PDFs", self)
         self._add_files.setToolTip(tr("Añadir archivos PDF (Ctrl+O)"))
         self._add_files.clicked.connect(self.add_files_requested.emit)
@@ -89,7 +92,7 @@ class DocumentsPanel(QFrame):
 
         self.list_view = QListView(self)
         self.list_view.setModel(model)
-        self.list_view.setItemDelegate(DocumentDelegate(self.list_view))
+        self.list_view.setItemDelegate(DocumentDelegate(self.list_view, pool=pool))
         self.list_view.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection)
         self.list_view.setUniformItemSizes(True)
@@ -142,8 +145,18 @@ class DocumentsPanel(QFrame):
     def include_subfolders(self) -> bool:
         return self._subfolders.isChecked()
 
+    def fit_title(self) -> None:
+        """Ajustar el título también cuando el tema restablece las fuentes de Qt."""
+        room = self.contentsRect().width() - self._count_label.sizeHint().width() - 74
+        self.title.setFont(display_font(max(14, min(25, int(25 * room / max(self._title_width, 1))))))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.fit_title()
+
     def _on_count_changed(self, count: int) -> None:
         self._count_label.setText(str(count))
+        self.fit_title()
         self._clear_button.setEnabled(count > 0 or self._discovery_active)
         self._stack.setCurrentIndex(1 if count else 0)
         self._refresh_summary()

@@ -33,7 +33,7 @@ class OutputPanel(Card):
     open_folder_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(tr("Salida"), parent)
+        super().__init__(tr("Opciones de exportación"), parent, padding=16)
         self._config = OutputConfig()
         self._sample: Path | None = None
         self._loading = False

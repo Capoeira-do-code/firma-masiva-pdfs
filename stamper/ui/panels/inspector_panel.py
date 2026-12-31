@@ -18,9 +18,9 @@ cincuenta pasos intermedios.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QPixmap
-from PySide6.QtWidgets import (QColorDialog, QComboBox, QHBoxLayout, QLabel,
-                               QPlainTextEdit, QPushButton, QStackedWidget,
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QColorDialog, QComboBox, QHBoxLayout,
+                               QMenu, QPlainTextEdit, QPushButton,
                                QVBoxLayout, QWidget)
 
 from ..i18n import tr
@@ -29,9 +29,11 @@ from ...core.models import (Anchor, Element, ElementKind, FontFamily, Placement,
 from ...core.placement import PlacementEngine
 from ...core.units import Unit
 from ...core.variables import VARIABLES
-from .. import icons, theme
+from .. import theme
+from .quick_placement import QuickPlacement
+from .pages_panel import PagesPanel
 from ..theme import Radius, Space
-from ..widgets import (AnchorGrid, Card, ChipGroup, FieldLabel, Hint, IconButton,
+from ..widgets import (Card, ChipGroup, FieldLabel, Hint, IconButton,
                        LabeledButton, MeasureField, SliderField, labelled, pair)
 
 
@@ -59,12 +61,13 @@ class ColourButton(QPushButton):
     def _refresh(self) -> None:
         p = theme.active_palette()
         qc = QColor.fromRgbF(*self._colour)
-        self.setText(qc.name().upper())
+        self.setText(tr("Color del texto"))
+        self.setToolTip(qc.name().upper())
         self.setStyleSheet(
             f"QPushButton {{ background: {qc.name()}; "
             f"color: {'#FFFFFF' if qc.lightness() < 140 else '#101014'}; "
             f"border: 1px solid {p.border_strong}; border-radius: {Radius.SM}px; "
-            f"font-size: 11px; font-weight: 600; padding: 4px 10px; }}")
+            f"font-size: 11px; font-weight: 600; padding: 4px 4px; }}")
 
     def _choose(self) -> None:
         chosen = QColorDialog.getColor(QColor.fromRgbF(*self._colour), self,
@@ -96,10 +99,16 @@ class InspectorPanel(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(Space.SM)
+        layout.setSpacing(0)
 
         self._content_card = self._build_content_card()
         layout.addWidget(self._content_card)
+        self.pages = PagesPanel(self)
+        layout.addWidget(self.pages)
+        self.quick = QuickPlacement(self)
+        self.quick.placement_preview.connect(self.placement_preview)
+        self.quick.placement_edited.connect(self.placement_edited)
+        layout.addWidget(self.quick)
         self._geometry_card = self._build_geometry_card()
         layout.addWidget(self._geometry_card)
 
@@ -109,40 +118,17 @@ class InspectorPanel(QWidget):
     # Construcción
     # ==================================================================
     def _build_content_card(self) -> Card:
-        card = Card(tr("Contenido"))
-        self._content_stack = QStackedWidget(card)
-
+        card = Card(padding=0)
+        card.layout().setContentsMargins(16, 0, 16, 16)
+        # Solo el editor visible debe aportar altura al panel.
         # --- imagen ---------------------------------------------------
         image_page = QWidget()
         image_layout = QVBoxLayout(image_page)
         image_layout.setContentsMargins(0, 0, 0, 0)
         image_layout.setSpacing(Space.SM)
 
-        preview_row = QHBoxLayout()
-        preview_row.setSpacing(Space.SM)
-        self._thumb = QLabel()
-        self._thumb.setFixedSize(76, 50)
-        self._thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._thumb.setStyleSheet(
-            f"background: {theme.active_palette().surface_alt};"
-            f"border: 1px solid {theme.active_palette().border};"
-            f"border-radius: {Radius.SM}px;")
-        preview_row.addWidget(self._thumb)
-
-        info_column = QVBoxLayout()
-        info_column.setSpacing(2)
-        self._image_name = QLabel(tr("Sin imagen"))
-        self._image_name.setWordWrap(True)
-        self._image_name.setStyleSheet("font-size: 12px; font-weight: 600;")
-        self._image_size = Hint("")
-        info_column.addWidget(self._image_name)
-        info_column.addWidget(self._image_size)
-        info_column.addStretch(1)
-        preview_row.addLayout(info_column, 1)
-        image_layout.addLayout(preview_row)
-
         buttons = QHBoxLayout()
-        buttons.setSpacing(Space.XS)
+        buttons.setSpacing(Space.SM)
         change = LabeledButton("image", tr("Cambiar"), image_page)
         change.setToolTip(tr("Elegir otra imagen para este elemento"))
         change.clicked.connect(lambda: self._request(self.image_change_requested))
@@ -152,7 +138,7 @@ class InspectorPanel(QWidget):
         buttons.addWidget(change, 1)
         buttons.addWidget(white, 1)
         image_layout.addLayout(buttons)
-        self._content_stack.addWidget(image_page)
+        self._image_page = card.add(image_page)
 
         # --- texto ----------------------------------------------------
         text_page = QWidget()
@@ -171,22 +157,6 @@ class InspectorPanel(QWidget):
         self._variables_hint = Hint("")
         self._variables_hint.setVisible(False)
         text_layout.addWidget(self._variables_hint)
-
-        chips_row = QWidget()
-        chips_layout = QHBoxLayout(chips_row)
-        chips_layout.setContentsMargins(0, 0, 0, 0)
-        chips_layout.setSpacing(Space.XS)
-        chips_layout.setSpacing(3)
-        for spec in VARIABLES[:4]:
-            chip = QPushButton(f"{{{spec.name}}}", chips_row)
-            chip.setObjectName("Chip")
-            chip.setCursor(Qt.CursorShape.PointingHandCursor)
-            chip.setToolTip(tr("{0} (ejemplo: {1})", tr(spec.description), spec.example))
-            chip.clicked.connect(
-                lambda _checked=False, name=spec.name: self._insert_variable(name))
-            chips_layout.addWidget(chip)
-        chips_layout.addStretch(1)
-        text_layout.addWidget(chips_row)
 
         font_row = QHBoxLayout()
         font_row.setSpacing(Space.XS)
@@ -224,14 +194,26 @@ class InspectorPanel(QWidget):
         style_row.addWidget(self._bold)
         style_row.addWidget(self._italic)
         style_row.addWidget(self._colour, 1)
-        text_layout.addLayout(style_row)
-        self._content_stack.addWidget(text_page)
 
-        card.add(self._content_stack)
+        self.insert_variable = LabeledButton("plus", tr("Insertar"), text_page)
+        self.insert_variable.setObjectName("InsertVariable")
+        self.insert_variable.setFixedHeight(28)
+        menu = QMenu(self.insert_variable)
+        for spec in VARIABLES[:4]:
+            label = tr("{0} (ejemplo: {1})", tr(spec.description), spec.example)
+            menu.addAction(label, lambda _checked=False, key=spec.name: self._insert_variable(key))
+        menu.addSeparator()
+        menu.addAction(tr("Nombre del archivo"), lambda: self._insert_variable("filename"))
+        menu.addAction(tr("Número de página"), lambda: self._insert_variable("page"))
+        self.insert_variable.setMenu(menu)
+        style_row.addWidget(self.insert_variable)
+        text_layout.addLayout(style_row)
+        self._text_page = card.add(text_page)
         return card
 
     def _build_geometry_card(self) -> Card:
-        card = Card(tr("Posición y tamaño"))
+        card = Card(tr("Ajustes avanzados"), padding=16, spacing=12)
+        card.add(FieldLabel(tr("Posición")))
 
         self._position_mode = ChipGroup(
             [(PositionMode.RELATIVE, tr("Relativa")), (PositionMode.ANCHOR, tr("Ancla"))],
@@ -240,8 +222,6 @@ class InspectorPanel(QWidget):
         self._position_mode.setToolTip(
             tr("Relativa: el sello guarda su posición como porcentaje de la página.\nAncla: el sello se mide desde un borde en milímetros."))
         card.add(self._position_mode)
-
-        self._position_stack = QStackedWidget(card)
 
         # --- posición relativa ---------------------------------------
         relative = QWidget()
@@ -258,31 +238,30 @@ class InspectorPanel(QWidget):
                                        labelled("Y", self._pos_y)))
         self._relative_hint = Hint("")
         relative_layout.addWidget(self._relative_hint)
-        self._position_stack.addWidget(relative)
+        self._relative_page = card.add(relative)
 
         # --- ancla + márgenes ----------------------------------------
         anchored = QWidget()
-        anchored_layout = QHBoxLayout(anchored)
+        anchored_layout = QVBoxLayout(anchored)
         anchored_layout.setContentsMargins(0, 0, 0, 0)
-        anchored_layout.setSpacing(Space.MD)
-        self._anchor_grid = AnchorGrid(anchored)
-        self._anchor_grid.changed.connect(self._on_anchor_changed)
-        anchored_layout.addWidget(self._anchor_grid, 0,
-                                  Qt.AlignmentFlag.AlignTop)
+        anchored_layout.setSpacing(Space.SM)
+        self._anchor = QComboBox(anchored)
+        self._anchor.setAccessibleName(tr("Ancla"))
+        self._anchor.setToolTip(tr("Elige la esquina o el borde de referencia del sello"))
+        for anchor in Anchor:
+            self._anchor.addItem(tr(anchor.label), anchor.value)
+        self._anchor.activated.connect(
+            lambda _index: self._on_anchor_changed(Anchor(self._anchor.currentData())))
+        anchored_layout.addWidget(self._anchor)
 
-        margins = QVBoxLayout()
-        margins.setSpacing(Space.XS)
         self._margin_x = MeasureField(anchored, minimum_pt=-2000.0, maximum_pt=2000.0)
         self._margin_y = MeasureField(anchored, minimum_pt=-2000.0, maximum_pt=2000.0)
         self._margin_x.value_changed_pt.connect(lambda _: self._emit_placement())
         self._margin_y.value_changed_pt.connect(lambda _: self._emit_placement())
         self._margin_x_label = labelled(tr("Margen X"), self._margin_x)
         self._margin_y_label = labelled(tr("Margen Y"), self._margin_y)
-        margins.addWidget(self._margin_x_label)
-        margins.addWidget(self._margin_y_label)
-        anchored_layout.addLayout(margins, 1)
-        self._position_stack.addWidget(anchored)
-        card.add(self._position_stack)
+        anchored_layout.addWidget(pair(self._margin_x_label, self._margin_y_label))
+        self._anchor_page = card.add(anchored)
 
         # --- centrar --------------------------------------------------
         centre_row = QHBoxLayout()
@@ -303,6 +282,7 @@ class InspectorPanel(QWidget):
         card.add_layout(centre_row)
 
         # --- tamaño ---------------------------------------------------
+        self._size_title = card.add(FieldLabel(tr("Tamaño")))
         self._size_mode = ChipGroup(
             [(SizeMode.ABSOLUTE, tr("Fijo (mm)")),
              (SizeMode.RELATIVE, tr("Proporcional"))], card)
@@ -311,7 +291,9 @@ class InspectorPanel(QWidget):
             tr("Tamaño fijo: el sello mide lo mismo en A4 y en Letter.\nProporcional: el sello crece con el ancho de la página."))
         card.add(self._size_mode)
 
-        size_row = QHBoxLayout()
+        self._size_fields = card.add(QWidget())
+        size_row = QHBoxLayout(self._size_fields)
+        size_row.setContentsMargins(0, 0, 0, 0)
         size_row.setSpacing(Space.XS)
         self._width = MeasureField(card, minimum_pt=2.0, maximum_pt=4000.0)
         self._height = MeasureField(card, minimum_pt=2.0, maximum_pt=4000.0)
@@ -327,7 +309,6 @@ class InspectorPanel(QWidget):
         wrapper.addWidget(FieldLabel(" "))
         wrapper.addWidget(self._aspect_lock)
         size_row.addLayout(wrapper)
-        card.add_layout(size_row)
 
         self._size_hint = Hint("")
         card.add(self._size_hint)
@@ -365,6 +346,7 @@ class InspectorPanel(QWidget):
     # ==================================================================
     def set_unit(self, unit: Unit) -> None:
         self._unit = unit
+        self._size_mode._group.button(0).setText(tr("Fijo (mm)").replace("mm", unit.label))
         for field in (self._pos_x, self._pos_y, self._margin_x, self._margin_y,
                       self._width, self._height):
             field.apply_unit(unit)
@@ -383,26 +365,16 @@ class InspectorPanel(QWidget):
         self._element = element
         self._aspect = natural_aspect
         has = element is not None
-        self._content_card.setVisible(has)
-        self._geometry_card.setVisible(has)
         self.setVisible(has)
         if has:
             self.refresh()
-
-    def set_image_preview(self, pixmap: QPixmap | None, name: str,
-                          detail: str = "") -> None:
-        """Miniatura y datos de la imagen del elemento activo."""
-        if pixmap is not None and not pixmap.isNull():
-            self._thumb.setPixmap(pixmap.scaled(
-                self._thumb.size() * (self.devicePixelRatioF() or 1.0),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation))
         else:
-            ratio = self.devicePixelRatioF() or 1.0
-            self._thumb.setPixmap(icons.pixmap(
-                "image", theme.active_palette().text_faint, 22, ratio))
-        self._image_name.setText(name or tr("Sin imagen"))
-        self._image_size.setText(detail)
+            self.quick.refresh(None, self._geometry, None, self._unit)
+
+    def show_controls(self, editable: bool) -> None:
+        """En otra página solo se ofrecen las acciones de destino."""
+        for section in (self._content_card, self.quick, self._geometry_card):
+            section.setVisible(editable)
 
     # ==================================================================
     # Refresco desde el modelo
@@ -415,8 +387,9 @@ class InspectorPanel(QWidget):
         try:
             placement = element.placement
             is_text = element.kind is ElementKind.TEXT
-            self._content_stack.setCurrentIndex(1 if is_text else 0)
-            self._content_card.set_title(tr("Texto") if is_text else tr("Imagen"))
+            self._image_page.setVisible(not is_text)
+            self._text_page.setVisible(is_text)
+            self.quick.refresh(element, self._geometry, self._aspect, self._unit)
 
             if isinstance(element, TextElement):
                 if self._text_edit.toPlainText() != element.text:
@@ -433,7 +406,8 @@ class InspectorPanel(QWidget):
             # --- posición ---------------------------------------------
             self._position_mode.set_value(placement.position_mode)
             anchored = placement.position_mode is PositionMode.ANCHOR
-            self._position_stack.setCurrentIndex(1 if anchored else 0)
+            self._relative_page.setVisible(not anchored)
+            self._anchor_page.setVisible(anchored)
 
             rect = PlacementEngine.resolve(placement, self._geometry, self._aspect)
             self._pos_x.set_value_pt(rect.x)
@@ -441,12 +415,14 @@ class InspectorPanel(QWidget):
             self._relative_hint.setText(
                 tr("Centro al {0:.1f} % del ancho y al {1:.1f} % del alto", placement.rel_x * 100, placement.rel_y * 100))
 
-            self._anchor_grid.set_anchor(placement.anchor)
+            self._anchor.setCurrentIndex(self._anchor.findData(placement.anchor.value))
             self._margin_x.set_value_pt(placement.margin_x)
             self._margin_y.set_value_pt(placement.margin_y)
             self._relabel_margins(placement.anchor)
 
             # --- tamaño -----------------------------------------------
+            for control in (self._size_title, self._size_mode, self._size_fields):
+                control.setVisible(not is_text)
             self._size_mode.set_value(placement.size_mode)
             self._width.set_value_pt(rect.width)
             self._height.set_value_pt(rect.height)
@@ -462,6 +438,7 @@ class InspectorPanel(QWidget):
                     tr("El tamaño del texto lo fija la letra; al arrastrar una esquina cambia el tamaño de letra."))
             else:
                 self._size_hint.setText("")
+            self._size_hint.setVisible(bool(self._size_hint.text()))
 
             self._rotation.set_value(int(round(placement.rotation)))
             self._opacity.set_value(int(round(placement.opacity * 100)))
@@ -530,7 +507,7 @@ class InspectorPanel(QWidget):
             placement.rel_width = width / self._geometry.width
 
         if placement.position_mode is PositionMode.ANCHOR:
-            placement.anchor = self._anchor_grid.anchor()
+            placement.anchor = Anchor(self._anchor.currentData())
             placement.margin_x = self._margin_x.value_pt()
             placement.margin_y = self._margin_y.value_pt()
         else:

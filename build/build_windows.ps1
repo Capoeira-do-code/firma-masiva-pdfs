@@ -37,7 +37,7 @@ $workDir = Join-Path $buildDir "work\windows"
 $outDir = Join-Path $buildDir "out"
 $exeName = "FirmaMasivaPDF"
 $appName = "Firma Masiva PDF"
-$version = "1.4.0"
+$version = "1.5.0"
 
 function Write-Step([string]$text) {
     Write-Host ""

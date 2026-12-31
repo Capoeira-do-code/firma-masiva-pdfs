@@ -58,26 +58,26 @@ class Palette:
 
 LIGHT = Palette(
     name="light", dark=False,
-    window="#F4F6FB", surface="#FFFFFF", surface_alt="#F3F5FA",
-    elevated="#FFFFFF", border="#DFE4EE", border_strong="#BAC4D7",
-    text="#1C243D", text_muted="#515E77", text_faint="#66728B",
-    accent="#5146D9", accent_hover="#4338CA", accent_pressed="#3730A3",
-    accent_text="#FFFFFF", accent_soft="#EFEEFF",
-    success="#15803D", warning="#B45309", danger="#DC2626",
-    canvas="#E7EBF4", page_shadow="#00000024",
-    guide="#F0308A", handle="#4F46E5", selection="#4F46E5",
+    window="#FAF9F6", surface="#FFFFFF", surface_alt="#F4F5F6",
+    elevated="#FFFFFF", border="#E1E2E4", border_strong="#B7BBC3",
+    text="#171A21", text_muted="#515762", text_faint="#68707C",
+    accent="#1346D6", accent_hover="#0F37AE", accent_pressed="#0D2C88",
+    accent_text="#FFFFFF", accent_soft="#EAF0FF",
+    success="#147344", warning="#A64A08", danger="#CE3025",
+    canvas="#E5E5E3", page_shadow="#292B32",
+    guide="#F0308A", handle="#123FC6", selection="#1548E0",
 )
 
 DARK = Palette(
     name="dark", dark=True,
-    window="#15151A", surface="#1C1C22", surface_alt="#23232B",
-    elevated="#26262E", border="#2F2F39", border_strong="#464654",
-    text="#F2F2F5", text_muted="#C5C6D7", text_faint="#A4A7BC",
-    accent="#6259DD", accent_hover="#7068E6", accent_pressed="#4F46E5",
-    accent_text="#FFFFFF", accent_soft="#2A2A45",
-    success="#4ADE80", warning="#FBBF24", danger="#F87171",
-    canvas="#0E0E12", page_shadow="#00000066",
-    guide="#FF52A0", handle="#8B8DF8", selection="#8B8DF8",
+    window="#15171C", surface="#1D2026", surface_alt="#262A31",
+    elevated="#272B34", border="#353940", border_strong="#565F70",
+    text="#F6F5F2", text_muted="#C4C8D1", text_faint="#A4AAB7",
+    accent="#285CED", accent_hover="#194CDB", accent_pressed="#153FB9",
+    accent_text="#FFFFFF", accent_soft="#243454",
+    success="#4ADE80", warning="#FBBF24", danger="#FF8279",
+    canvas="#101115", page_shadow="#000000",
+    guide="#FF52A0", handle="#91B1FF", selection="#6791FF",
 )
 
 
@@ -94,9 +94,9 @@ class Space:
 
 
 class Radius:
-    SM = 6
-    MD = 8
-    LG = 12
+    SM = 4
+    MD = 6
+    LG = 9
     PILL = 999
 
 
@@ -140,6 +140,21 @@ def ui_font() -> QFont:
         font = QFont()
         font.setPointSizeF(10.5)
     font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+    return font
+
+
+def display_font(size: int, *, italic: bool = False) -> QFont:
+    """Letra de portada y títulos. En cada sistema se usa una familia local."""
+    font = QFont()
+    if sys.platform == "darwin":
+        font.setFamilies(["Baskerville", "Georgia", "Times New Roman"])
+    elif sys.platform == "win32":
+        font.setFamilies(["Georgia", "Times New Roman"])
+    else:
+        font.setFamilies(["Liberation Serif", "DejaVu Serif"])
+    font.setStyleHint(QFont.StyleHint.Serif)
+    font.setPixelSize(size)
+    font.setItalic(italic)
     return font
 
 
@@ -206,6 +221,9 @@ def build_stylesheet(p: Palette) -> str:
     check_image = f"image: url({check_url});" if check_url else ""
     return f"""
 /* ---------- base ---------- */
+QMenuBar {{ background: {p.window}; color: {p.text}; font-size: 13px; padding: 3px 4px; }}
+QMenuBar::item {{ padding: 3px 8px; border-radius: 4px; }}
+QMenuBar::item:selected {{ background: {p.accent_soft}; color: {p.handle}; }}
 QWidget {{
     color: {p.text};
     background: transparent;
@@ -227,15 +245,43 @@ QFrame#Card {{
     border: 1px solid {p.border};
     border-radius: {Radius.LG}px;
 }}
-QFrame#Sidebar {{
+QFrame#InsertPanel {{ border-bottom: 1px solid {p.border}; }}
+QFrame#InsertPanel QPushButton {{ padding: 9px 5px; font-size: 12px; }}
+QFrame#Sidebar, QFrame#Inspector, QFrame#Inspector QFrame#Card {{
     background: {p.surface};
     border: none;
-    border-right: 1px solid {p.border};
+    border-radius: 0;
 }}
-QFrame#Inspector {{
-    background: {p.window};
-    border: none;
-    border-left: 1px solid {p.border};
+QFrame#Inspector QFrame#Card {{
+    border-bottom: 1px solid {p.border};
+}}
+QFrame#Inspector QFrame#Card[selection="true"] {{ border: none; }}
+QFrame#ModeSwitch {{
+    border-radius: 9px;
+    background: {p.surface_alt};
+    border: 1px solid {p.border};
+}}
+QFrame#ModeSwitch QPushButton {{
+    color: {p.text_muted}; background: transparent;
+    border-radius: 6px; border: 1px solid transparent;
+    padding: 7px 4px; font-size: 13px;
+}}
+QFrame#ModeSwitch QPushButton:hover {{ color: {p.text}; }}
+QFrame#ModeSwitch QPushButton:checked {{
+    color: {p.handle}; font-weight: 600; background: {p.surface};
+    border-color: {p.border};
+}}
+QFrame#ModeSwitch QPushButton:focus {{ border-color: {p.handle}; }}
+QPushButton#InsertVariable {{ padding: 3px 22px 3px 8px; }}
+QPushButton#InsertVariable::menu-indicator {{ subcontrol-position: right center; right: 6px; }}
+QWidget#PageActions QPushButton {{ padding: 8px 3px; }}
+QWidget#PageChoice QSpinBox#PageNumber {{
+    color: {p.handle}; font-size: 13px; font-weight: 600;
+    background: {p.accent_soft}; padding: 5px 3px;
+    border-radius: 6px; border: 1px solid {p.handle};
+}}
+QWidget#PageChoice QPushButton#Chip {{
+    font-size: 12px; padding: 7px 4px; border-radius: 6px;
 }}
 QFrame#Header {{
     background: {p.surface};
@@ -250,25 +296,27 @@ QFrame#Footer {{
 QFrame#Separator {{
     background: {p.border};
     border: none;
-    max-height: 1px;
 }}
-QFrame#CanvasToolbar {{
-    background: {p.surface};
+QFrame#CanvasToolbar, QFrame#StatusStrip {{
+    background: {p.canvas};
     border: none;
-    border-bottom: 1px solid {p.border};
 }}
-QFrame#StatusStrip {{
+QFrame#PageTools {{
     background: {p.surface};
-    border: none;
-    border-top: 1px solid {p.border};
+    border: 1px solid {p.border}; border-radius: 8px;
+}}
+QFrame#PageTools QLabel#Hint {{ color: {p.text}; font-weight: 500; }}
+QFrame#Sidebar {{ background: {p.window}; }}
+QFrame#Sidebar QPushButton {{ padding-left: 7px; padding-right: 7px; }}
+QFrame#Inspector QFrame#Card[output="true"] {{
+    border-top: 1px solid {p.border}; border-bottom: none;
 }}
 
 /* ---------- textos ---------- */
 QLabel#SectionTitle {{
-    color: {p.text_muted};
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.8px;
+    color: {p.text};
+    font-size: 14px;
+    font-weight: 600;
 }}
 QLabel#Title {{
     color: {p.text};
@@ -294,7 +342,7 @@ QLabel#BigNumber {{ font-size: 26px; font-weight: 700; color: {p.text}; }}
 
 /* ---------- botones ---------- */
 QPushButton {{
-    background: {p.surface_alt};
+    background: {p.surface};
     color: {p.text};
     border: 1px solid {p.border};
     border-radius: {Radius.MD}px;
@@ -302,7 +350,7 @@ QPushButton {{
     font-size: 12px;
     font-weight: 500;
 }}
-QPushButton:hover {{ background: {p.elevated}; border-color: {p.border_strong}; }}
+QPushButton:hover {{ background: {p.surface_alt}; border-color: {p.border_strong}; }}
 QPushButton:pressed {{ background: {p.border}; }}
 QPushButton:disabled {{ color: {p.text_faint}; background: {p.surface_alt}; border-color: {p.border}; }}
 
@@ -328,7 +376,7 @@ QPushButton#Ghost {{
 }}
 QPushButton#Ghost:hover {{ background: {p.surface_alt}; color: {p.text}; }}
 QPushButton#Ghost:pressed {{ background: {p.border}; }}
-QPushButton#Ghost:checked {{ background: {p.accent_soft}; color: {p.accent}; }}
+QPushButton#Ghost:checked {{ background: {p.accent_soft}; color: {p.handle}; }}
 
 QPushButton#Danger {{ color: {p.danger}; }}
 QPushButton#Danger:hover {{ background: {p.danger}; color: #FFFFFF; border-color: {p.danger}; }}
@@ -352,7 +400,7 @@ QPushButton#Chip {{
     color: {p.text_muted};
 }}
 QPushButton#Chip:checked {{
-    background: {p.accent_soft}; color: {p.accent}; border-color: {p.accent};
+    background: {p.accent_soft}; color: {p.handle}; border-color: {p.handle};
     font-weight: 600;
 }}
 QPushButton#Chip:hover {{ border-color: {p.border_strong}; }}
@@ -532,7 +580,7 @@ QTabBar::tab {{
     font-weight: 500;
 }}
 QTabBar::tab:hover {{ color: {p.text}; }}
-QTabBar::tab:selected {{ color: {p.accent}; border-bottom-color: {p.accent}; }}
+QTabBar::tab:selected {{ color: {p.handle}; border-bottom-color: {p.handle}; }}
 
 /* ---------- divisor ---------- */
 QSplitter::handle {{ background: {p.border}; }}
@@ -566,17 +614,55 @@ QGraphicsView#PageView {{
 }}
 QLabel#HeroTitle {{ font-size: 23px; font-weight: 700; }}
 QLabel#Step {{
-    background: {p.accent_soft}; color: {p.handle};
-    border-radius: 7px; padding: 6px 10px; font-size: 12px; font-weight: 600;
+    color: {p.handle}; font-size: 12px; font-weight: 600;
 }}
 QLabel#Count {{
-    background: {p.accent_soft}; color: {p.handle};
-    border-radius: 9px; font-size: 12px; font-weight: 600; padding: 2px 7px;
+    color: {p.text_muted}; font-size: 13px;
 }}
-QPushButton#Tutorial {{ color: {p.handle}; background: {p.accent_soft}; border: none; }}
-QPushButton#Tutorial:hover {{ border: 1px solid {p.handle}; }}
+QPushButton#Tutorial, QComboBox#Language, QPushButton#ImportLink {{
+    background: transparent;
+    border: 1px solid transparent;
+    padding: 7px;
+    color: {p.text};
+}}
+QComboBox#Language {{ font-weight: 600; padding-left: 9px; }}
+QPushButton#Tutorial:hover, QComboBox#Language:hover, QPushButton#ImportLink:hover {{
+    background: {p.surface_alt};
+}}
 QPushButton#Tutorial::menu-indicator {{ width: 0; }}
-QPushButton:focus, QComboBox:focus {{ border: 1px solid {p.handle}; }}
+QFrame#Header[home="true"] {{
+    border: none; background: transparent;
+}}
+QFrame#Header QLabel#Title {{ font-size: 16px; letter-spacing: -0.3px; }}
+QFrame#Header QPushButton#Tutorial {{ font-size: 13px; }}
+QFrame#Footer QPushButton {{ padding: 10px 16px; }}
+QFrame#Footer QPushButton#Primary {{ padding: 12px 20px; }}
+QFrame#Start QLabel#Intro {{
+    font-size: 15px; color: {p.text_muted}; padding-top: 6px;
+}}
+QFrame#Start QPushButton {{
+    font-size: 14px; padding: 8px 18px; border-radius: 7px;
+}}
+QFrame#Start QCheckBox {{ color: {p.text_muted}; font-size: 13px; }}
+QFrame#Start QPushButton#StartLink {{
+    padding: 0; background: transparent; border: 1px solid transparent;
+}}
+QPushButton#StartLink QLabel {{ font-size: 14px; font-weight: 500; }}
+QFrame#Start QPushButton#StartLink:hover {{
+    background: {p.surface_alt};
+}}
+QFrame#Library QFrame#Card {{
+    border: none; background: transparent;
+}}
+QFrame#Library QLabel#SectionTitle {{ font-size: 23px; }}
+QFrame#Library QPushButton {{ font-size: 14px; }}
+QFrame#Start QPushButton#ImportLink {{
+    padding: 8px 4px; font-size: 13px; color: {p.handle};
+}}
+QPushButton:focus, QComboBox:focus, QFrame#Start QPushButton#StartLink:focus,
+QComboBox#Language:focus, QPushButton#Tutorial:focus, QPushButton#ImportLink:focus {{
+    border: 1px solid {p.handle};
+}}
 QWidget#DropZone {{
     background: {p.surface};
     border: 1px dashed {p.border_strong};
@@ -586,6 +672,16 @@ QWidget#DropZone:hover, QWidget#DropZone[active="true"] {{
     border-color: {p.accent};
     background: {p.accent_soft};
 }}
+QFrame#WorkArea {{ background: {p.surface}; }}
+QFrame#WorkArea {{
+    border: 1px solid {p.border}; border-radius: 8px;
+}}
+QLabel#InkPreview {{
+    background: white; border: 1px solid {p.border}; border-radius: 6px;
+}}
+QDialog#InkDialog QLabel#SectionTitle {{ font-weight: 600; font-size: 15px; }}
+QDialog#InkDialog QLineEdit {{ background: {p.surface}; padding: 9px; font-size: 13px; }}
+QDialog#InkDialog QPushButton:checked {{ background: {p.accent_soft}; color: {p.handle}; }}
 QFrame#ProgressBackdrop {{
     background: rgba(10, 14, 24, 145);
     border: none;
