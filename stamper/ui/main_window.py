@@ -1132,23 +1132,25 @@ class MainWindow(QMainWindow):
     def _update_geometry_label(self) -> None:
         element = self.controller.selected
         if element is None:
+            self.page_info_label.show()
             self.geometry_label.set_name("")
             return
         # Las coordenadas exactas se consultan en los ajustes avanzados.
         detail = PlacementEngine.describe(element.placement, self.controller.page_geometry(),
                                           self.controller.natural_aspect(element),
                                           self.controller.unit)
-        text = element.name if element.enabled else ""
-        if not PlacementEngine.fits_in_page(element.placement,
-                                            self.controller.page_geometry(),
-                                            self.controller.natural_aspect(element)):
-            text += tr("    ⚠ sobresale de la página")
+        notice = ""
         if not self.controller.element_applies_to_page(element):
-            # Si el elemento no se dibuja, hay que decir por qué; un sello que
-            # desaparece sin explicación parece un fallo.
-            text = f"“{element.name}” {self.controller.element_page_label(element)}"
-        self.geometry_label.set_name(text)
-        self.geometry_label.setToolTip(detail if self.controller.element_applies_to_page(element) else text)
+            notice = self.controller.element_page_label(element)
+        elif element.enabled and not PlacementEngine.fits_in_page(
+                element.placement, self.controller.page_geometry(),
+                self.controller.natural_aspect(element)):
+            notice = tr("    ⚠ sobresale de la página").strip()
+        # Con poco espacio la prioridad es el aviso. El nombre ya se ve en
+        # Editar y no debe desplazar la advertencia fuera de la ventana.
+        self.page_info_label.setVisible(not notice)
+        self.geometry_label.set_name(notice or (element.name if element.enabled else ""))
+        self.geometry_label.setToolTip(f"{element.name}\n{notice or detail}")
 
     def _show_insert(self) -> None:
         self.controller.select_element(None)

@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QSizePolicy,
     QSlider,
     QVBoxLayout,
     QWidget,
@@ -143,6 +144,7 @@ class QuickPlacement(QFrame):
         left.setSpacing(10)
         position = SectionTitle(tr("Posición"))
         position.setWordWrap(True)
+        position.setMaximumWidth(110)
         left.addWidget(position)
         self.page = _Page()
         self.page.chosen.connect(self._place)
@@ -153,6 +155,9 @@ class QuickPlacement(QFrame):
         right = QVBoxLayout()
         right.setSpacing(10)
         self.sizing = QWidget()
+        # Algunos estilos nativos calculan el mínimo de la fila a partir
+        # del ancho preferido del deslizador. Dar prioridad al espacio real.
+        self.sizing.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         sizes = QVBoxLayout(self.sizing)
         sizes.setContentsMargins(0, 0, 0, 0)
         sizes.setSpacing(10)
@@ -171,6 +176,7 @@ class QuickPlacement(QFrame):
         self.smaller = IconButton("minus", tr("Reducir"), size=15, button_size=28)
         self.larger = IconButton("plus", tr("Ampliar"), size=15, button_size=28)
         self.slider = _WidthSlider(Qt.Orientation.Horizontal)
+        self.slider.setMinimumWidth(56)
         self.slider.setAccessibleName(tr("Ancho"))
         if self.isRightToLeft():
             self.slider.setStyleSheet(
@@ -187,6 +193,7 @@ class QuickPlacement(QFrame):
         sizes.addLayout(row)
         right.addWidget(self.sizing)
         self.hint = Hint(tr("Arrastra para mover. Usa las esquinas para cambiar el tamaño."))
+        self.hint.setMinimumWidth(100)
         right.addWidget(self.hint, 1)
         layout.addLayout(right, 1)
 
