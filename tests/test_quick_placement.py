@@ -196,3 +196,20 @@ def test_panel_fits_narrow_inspector_and_positions_are_physical_in_rtl(app):
     finally:
         app.setLayoutDirection(original)
         i18n.set_language(language)
+
+
+def test_long_hint_keeps_all_lines_in_a_compact_inspector(app):
+    host, quick = _inspector()
+    try:
+        quick.refresh(ImageElement(), PAGE, 2.5, Unit.INCH)
+        quick.hint.setText("Faites glisser pour déplacer. Tirez sur un coin pour redimensionner.")
+        quick.hint.setStyleSheet("font-size: 15px;")
+        quick.hint.setMaximumWidth(158)
+        host.resize(348, 110)
+        host.show()
+        app.processEvents()
+        assert quick.hint.height() >= quick.hint.heightForWidth(quick.hint.width())
+        assert quick.hint.geometry().bottom() < quick.height()
+    finally:
+        host.close()
+        host.deleteLater()

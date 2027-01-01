@@ -116,6 +116,16 @@ class _Page(QWidget):
             painter.drawPath(fold)
 
 
+class _PlacementHint(Hint):
+    """Reservar las líneas que corresponden al ancho real junto a la hoja."""
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        # En Windows Qt puede calcular la altura antes de que el deslizador
+        # y la cuadrícula hayan repartido el ancho del inspector.
+        self.setMinimumHeight(self.heightForWidth(event.size().width()))
+
+
 class _WidthSlider(QSlider):
     def wheelEvent(self, event) -> None:
         # Desplazar el inspector con la rueda no debe redimensionar la firma.
@@ -193,7 +203,7 @@ class QuickPlacement(QFrame):
         row.addWidget(self.larger)
         sizes.addLayout(row)
         right.addWidget(self.sizing)
-        self.hint = Hint(tr("Arrastra para mover. Usa las esquinas para cambiar el tamaño."))
+        self.hint = _PlacementHint(tr("Arrastra para mover. Usa las esquinas para cambiar el tamaño."))
         self.hint.setMinimumWidth(100)
         right.addWidget(self.hint, 1)
         layout.addLayout(right, 1)
