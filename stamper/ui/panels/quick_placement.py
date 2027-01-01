@@ -123,7 +123,10 @@ class _PlacementHint(Hint):
         super().resizeEvent(event)
         # En Windows Qt puede calcular la altura antes de que el deslizador
         # y la cuadrícula hayan repartido el ancho del inspector.
-        self.setMinimumHeight(self.heightForWidth(event.size().width()))
+        if event.size().width() != event.oldSize().width():
+            # heightForWidth respeta el mínimo anterior incluso al ensanchar.
+            self.setMinimumHeight(0)
+            self.setMinimumHeight(self.heightForWidth(event.size().width()))
 
 
 class _WidthSlider(QSlider):

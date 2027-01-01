@@ -3,7 +3,7 @@
 import os
 
 import pytest
-from PySide6.QtCore import QLocale
+from PySide6.QtCore import QEvent, QLocale
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QVBoxLayout
 
 from stamper.core.geometry import PageGeometry
@@ -208,8 +208,17 @@ def test_long_hint_keeps_all_lines_in_a_compact_inspector(app):
         host.resize(348, 110)
         host.show()
         app.processEvents()
+        # El ajuste de la etiqueta solicita una segunda distribución al padre.
+        app.sendPostedEvents(None, QEvent.Type.LayoutRequest)
         assert quick.hint.height() >= quick.hint.heightForWidth(quick.hint.width())
-        assert quick.hint.geometry().bottom() < quick.height()
+        assert quick.hint.geometry().bottom() < quick.height() <= host.height()
+        narrow = quick.hint.minimumHeight()
+        quick.hint.setMaximumWidth(400)
+        host.setFixedWidth(560)
+        app.processEvents()
+        app.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+        assert quick.hint.minimumHeight() < narrow
+        assert quick.hint.height() >= quick.hint.heightForWidth(quick.hint.width())
     finally:
         host.close()
         host.deleteLater()
