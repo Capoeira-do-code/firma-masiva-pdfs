@@ -221,3 +221,60 @@ def test_stroke_reaching_the_edge_retains_transparent_margin(canvas):
     y = result.height() // 2
     assert result.pixelColor(4, y).alpha() == 0
     assert result.pixelColor(25, y).alpha() == 255
+
+
+def test_pen_profiles_and_guide_changes_do_not_repaint_existing_ink(canvas):
+    def write():
+        drag(canvas, (20, 116), (45, 98), (83, 80), (120, 60), (193, 102), (199, 144))
+
+    canvas.set_pen(QColor("#184abc"), 6, fountain=True)
+    write()
+    fountain = canvas.export_image(False)
+    assert fountain.size() == canvas.export_size(False)
+    for paper_style in ("lines", "plain", "dots"):
+        canvas.set_guide(paper_style)
+        canvas.grab()
+        assert canvas.export_image(True) == fountain
+    canvas.set_pen(QColor("#184abc"), 6)
+    assert canvas.export_image(False) == fountain
+    canvas.clear()
+    write()
+    assert canvas.export_image(False) != fountain
+
+
+def test_eraser_crosses_strokes_as_one_edit_and_preserves_crop(canvas):
+    canvas.set_base(paper())
+    canvas.set_crop_mode(True)
+    drag(canvas, (10, 10), (390, 185))
+    canvas.set_crop_mode(False)
+    drag(canvas, (30, 50), (100, 50), (240, 50))
+    drag(canvas, (30, 130), (130, 130), (240, 130))
+    before = canvas.export_image(True)
+    canvas.set_eraser(True)
+    drag(canvas, (80, 20), (80, 170))
+    assert not canvas.has_ink and canvas.has_crop
+    assert canvas.export_image(True).size() == canvas.export_size(True) == QSize(380, 175)
+    canvas.undo()
+    assert canvas.export_image(True) == before
+    canvas.redo()
+    assert not canvas.has_ink
+    canvas.undo()
+    QTest.mousePress(canvas, Qt.LeftButton, pos=QPoint(80, 50))
+    QTest.keyClick(canvas, Qt.Key_Escape)
+    QTest.mouseRelease(canvas, Qt.LeftButton, pos=QPoint(80, 130))
+    assert canvas.export_image(True) == before
+
+
+def test_eraser_only_removes_touched_ink_and_respects_zoom(canvas):
+    drag(canvas, (65, 50), (65, 160), (300, 160), (300, 50))
+    first = canvas.export_image(False)
+    canvas.set_eraser(True)
+    QTest.mouseClick(canvas, Qt.LeftButton, pos=QPoint(186, 98))
+    assert canvas.export_image(False) == first
+    canvas.set_eraser(False)
+    QTest.mouseClick(canvas, Qt.LeftButton, pos=QPoint(185, 90))
+    assert canvas.export_image(False) != first
+    canvas.set_zoom(2)
+    canvas.set_eraser(True)
+    QTest.mouseClick(canvas, Qt.LeftButton, pos=QPoint(170, 80))
+    assert canvas.export_image(False) == first

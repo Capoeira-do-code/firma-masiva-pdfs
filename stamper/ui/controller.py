@@ -84,6 +84,7 @@ class AppController(QObject):
     batch_finished = Signal(object)
     batch_failed = Signal(str)
     discovery_progress = Signal(bool, int, int)  # activo, PDFs, carpetas
+    update_status = Signal(str, str, bool)      # texto, tipo, avisar fuera de Configuración
     update_ready = Signal(object)               # PreparedUpdate
 
     def __init__(self, parent: QObject | None = None) -> None:
@@ -994,13 +995,17 @@ class AppController(QObject):
         return bool(self.documents.rowCount() or self._discoveries or self.batch_running
                     or self.has_unsaved_changes or self.pdf_pool.activeThreadCount())
 
+    @property
+    def update_busy(self) -> bool:
+        return self._update_busy
+
     def check_for_updates(self, *, manual: bool = False) -> bool:
         """Consulta GitHub y prepara el paquete estable compatible."""
         if self._closing:
             return False
         if self._update_busy or self._update_prepared:
             if manual:
-                self.message.emit(tr("Ya se está comprobando la actualización."), "info")
+                self.update_status.emit(tr("Ya se está comprobando la actualización."), "info", True)
             return False
         if not self.settings.auto_updates and not manual:
             return False
@@ -1008,8 +1013,7 @@ class AppController(QObject):
             return False
         self._update_busy = True
         self._update_manual = bool(manual)
-        if manual:
-            self.message.emit(tr("Buscando actualizaciones…"), "info")
+        self.update_status.emit(tr("Buscando actualizaciones…"), "info", manual)
         task = UpdateCheckTask(self.updater)
         task.signals.finished.connect(self._on_update_checked)
         task.signals.failed.connect(self._on_update_failed)
@@ -1021,22 +1025,22 @@ class AppController(QObject):
             return
         if info is None:
             self._update_busy = False
-            if self._update_manual:
-                self.message.emit(
-                    tr("Ya tienes la versión más reciente ({0}).", VERSION), "success")
+            self.update_status.emit(tr("Ya tienes la versión más reciente ({0}).", VERSION),
+                                    "success", self._update_manual)
             self._update_manual = False
             return
         if not self.updater.can_install:
             self._update_busy = False
             self._update_manual = False
-            self.message.emit(f"GitHub Releases · v{info.version}", "info")
+            self.update_status.emit(f"GitHub Releases · v{info.version}", "info", True)
             return
         if not self.settings.auto_updates and not self._update_manual:
             self._update_busy = False
+            self.update_status.emit("", "info", False)
             return
         self.log.info(tr("Actualización {0} disponible; descargando", info.version))
-        self.message.emit(
-            tr("Descargando la actualización {0}…", info.version), "info")
+        self.update_status.emit(
+            tr("Descargando la actualización {0}…", info.version), "info", True)
         task = UpdateDownloadTask(self.updater, info)
         task.signals.finished.connect(self._on_update_prepared)
         task.signals.failed.connect(self._on_update_failed)
@@ -1046,6 +1050,7 @@ class AppController(QObject):
         if self._closing or (not self.settings.auto_updates and not self._update_manual):
             self._update_busy = False
             self.updater.discard(prepared)
+            self.update_status.emit("", "info", False)
             return
         self._update_prepared = True
         self._update_busy = False
@@ -1059,8 +1064,7 @@ class AppController(QObject):
         self._update_busy = False
         self._update_manual = False
         self.log.warning(tr("Actualizador: {0}", message))
-        if manual:
-            self.message.emit(message, "warning")
+        self.update_status.emit(message, "warning", manual)
 
     def install_update(self, prepared: PreparedUpdate) -> bool:
         try:

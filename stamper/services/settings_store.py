@@ -11,7 +11,8 @@ inesperado no pierde nada.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ from . import paths
 from .jsonstore import read_json, write_json
 
 SETTINGS_VERSION = 1
+MAX_INK_FAVORITES = 4
 SIGNATURE_APPS = {
     "Foxit": "Foxit PhantomPDF / PDF Editor / Reader",
     "Adobe": "Adobe Acrobat / Reader",
@@ -35,6 +37,28 @@ SIGNATURE_APPS = {
 class SignatureSources:
     apps: frozenset[str] = frozenset(SIGNATURE_APPS)
     folders: tuple[Path, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class InkStyle:
+    """Preferencias de escritura independientes de Qt y de la firma dibujada."""
+
+    fountain: bool
+    colour: str
+    width: float
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> InkStyle | None:
+        if not isinstance(raw, dict):
+            return None
+        fountain, colour, width = raw.get("fountain"), raw.get("colour"), raw.get("width")
+        if not isinstance(fountain, bool):
+            return None
+        if not isinstance(colour, str) or not re.fullmatch(r"#[a-fA-F0-9]{6}", colour):
+            return None
+        if type(width) not in (float, int) or not 0.5 <= width <= 8:
+            return None
+        return cls(fountain, colour.lower(), float(width))
 
 
 class Theme:
@@ -60,6 +84,8 @@ DEFAULTS: dict[str, Any] = {
     "last_image_folder": "",
     "signature_apps": list(SIGNATURE_APPS),
     "signature_folders": [],
+    "last_ink_style": None,
+    "ink_favorites": [],
     "last_output_folder": "",
     "include_subfolders": True,
     # Comportamiento
@@ -166,6 +192,30 @@ class SettingsStore:
     def signature_sources(self, sources: SignatureSources) -> None:
         self.update({"signature_apps": sorted(sources.apps),
                      "signature_folders": [str(path) for path in sources.folders]})
+
+    @property
+    def last_ink_style(self) -> InkStyle | None:
+        return InkStyle.from_dict(self.get("last_ink_style"))
+
+    @property
+    def ink_favorites(self) -> tuple[InkStyle, ...]:
+        values = self.get("ink_favorites")
+        if not isinstance(values, list):
+            return ()
+        favorites: list[InkStyle] = []
+        for value in values:
+            style = InkStyle.from_dict(value)
+            if style is not None and style not in favorites:
+                favorites.append(style)
+                if len(favorites) == MAX_INK_FAVORITES:
+                    break
+        return tuple(favorites)
+
+    def save_ink_styles(self, current: InkStyle | None, favorites: tuple[InkStyle, ...]) -> None:
+        self.update({
+            "last_ink_style": asdict(current) if current else None,
+            "ink_favorites": [asdict(style) for style in favorites[:MAX_INK_FAVORITES]],
+        })
 
     @property
     def theme(self) -> str:

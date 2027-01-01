@@ -82,6 +82,9 @@ def window(qapp, workspace):
     # ventana no deben abrir el diálogo interactivo que se prueba aparte.
     win._confirm_close_with_unsaved_changes = lambda: True
     win.close()
+    # El cierre puede aplazarse hasta que termine la última vista previa.
+    assert wait_for(qapp, lambda: not win.isVisible(), timeout=8)
+    win.deleteLater()
 
 
 def pump(qapp, rounds: int = 30, wait_ms: int = 2500) -> None:
@@ -109,6 +112,59 @@ def test_window_starts_empty_and_says_what_to_do(window):
     assert window.canvas_stack.currentIndex() == 0        # estado vacío
     assert not window.process_button.isEnabled()
     assert "documentos" in window.status_label.text().lower()
+
+
+def test_home_import_hover_stops_at_the_button_edge(qapp, window):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    window.resize(1220, 760)
+    pump(qapp, rounds=2)
+    library, button = window.start.library, window.start.signatures
+    row = button.parentWidget()
+    x = button.geometry().right() + 4 if row.isRightToLeft() else button.x() - 4
+    gap = QPoint(x, button.geometry().center().y())
+    assert not library.geometry().contains(gap)
+    assert not button.geometry().contains(gap)
+    for action in (button, library):
+        QTest.mouseMove(action, action.rect().center())
+        QTest.mouseMove(row, gap)
+        qapp.processEvents()
+        assert not button.underMouse() and not library.underMouse()
+    QTest.mouseClick(row, Qt.MouseButton.LeftButton, pos=gap)
+    assert window.start.isVisible()
+
+
+def test_zoom_presets_and_pinned_export_in_compact_editor(qapp, window, workspace):
+    window.resize(1000, 620)
+    controller = window.controller
+    controller.add_paths([workspace["documents"][0]])
+    assert wait_for(qapp, lambda: window.canvas_toolbar.isVisible())
+    controller.add_text_element()
+    pump(qapp, rounds=4)
+    actions = window.zoom_label.menu().actions()
+    next(a for a in actions if a.text() == "125 %").trigger()
+    assert window.page_view.zoom == pytest.approx(1.25)
+    assert window.page_view.fit_mode is None
+    actions[-1].trigger()
+    assert window.page_view.fit_mode == "width"
+    assert window.final_preview_button.isVisible()
+    assert window.final_preview_button.accessibleName()
+
+    panel = window.output_panel
+    panel.set_collapsed(True)
+    pump(qapp, rounds=3)
+    bottom = window.export_area.geometry().bottom()
+    height = window.export_area.height()
+    panel.set_collapsed(False)
+    assert wait_for(qapp, lambda: window.export_area.height() > height)
+    scroll = window.inspector_scroll.verticalScrollBar()
+    assert scroll.maximum() > 0
+    scroll.setValue(scroll.maximum())
+    qapp.processEvents()
+    assert window.export_area.geometry().bottom() == bottom
+    assert panel._template.isVisible() and window.process_button.isVisible()
+    assert window.inspector_scroll.height() >= 106
 
 
 def test_adding_documents_fills_the_list_and_reads_metadata(qapp, window, workspace):
@@ -691,87 +747,147 @@ def test_template_round_trip_through_the_controller(qapp, window, workspace):
     assert len(window.page_view.page_scene.element_items()) == 2
 
 
-def test_close_warning_offers_save_discard_and_cancel(window, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
+def _answer_unsaved(trigger, respond):
+    """Actúa sobre el aviso modal real y devuelve los fallos de Qt a pytest."""
+    from PySide6.QtCore import QTimer
+    from stamper.ui.unsaved_dialog import UnsavedDialog
 
+    errors = []
+
+    def answer():
+        dialog = QApplication.activeModalWidget()
+        try:
+            assert isinstance(dialog, UnsavedDialog)
+            respond(dialog)
+            assert not dialog.isVisible(), "La acción no cerró el aviso"
+        except Exception as exc:
+            errors.append(exc)
+            if dialog is not None:
+                dialog.reject()
+
+    def reject_if_stuck():
+        dialog = QApplication.activeModalWidget()
+        if dialog is not None:
+            dialog.reject()
+
+    action = QTimer(singleShot=True)
+    action.timeout.connect(answer)
+    guard = QTimer(singleShot=True)
+    guard.timeout.connect(reject_if_stuck)
+    action.start(0)
+    guard.start(5000)
+    try:
+        result = trigger()
+        if errors:
+            raise errors[0]
+        assert not action.isActive(), "No apareció el aviso"
+        assert guard.isActive(), "El aviso quedó bloqueado"
+        return result
+    finally:
+        action.stop()
+        guard.stop()
+
+
+def test_close_warning_offers_save_discard_and_cancel(window):
     window.controller.add_text_element()
-    seen = {}
 
     def choose_cancel(dialog):
-        seen["save"] = dialog.button(
-            QMessageBox.StandardButton.Save).text()
-        seen["discard"] = dialog.button(
-            QMessageBox.StandardButton.Discard).text()
-        seen["cancel"] = dialog.button(
-            QMessageBox.StandardButton.Cancel).text()
-        return int(QMessageBox.StandardButton.Cancel)
+        buttons = (dialog.save_button, dialog.discard_button, dialog.cancel_button)
+        assert all(button.isVisible() for button in buttons)
+        assert [button.text() for button in buttons] == ["Guardar", "Descartar", "Cancelar"]
+        dialog.cancel_button.click()
 
-    monkeypatch.setattr(QMessageBox, "exec", choose_cancel)
-
-    assert not window._confirm_close_with_unsaved_changes()
-    assert seen == {"save": "Guardar", "discard": "Descartar",
-                    "cancel": "Cancelar"}
-
-
-def test_save_from_close_warning_creates_a_template(window, monkeypatch):
-    from PySide6.QtWidgets import QInputDialog, QMessageBox
-
-    window.controller.add_text_element()
-    monkeypatch.setattr(
-        QMessageBox, "exec",
-        lambda _dialog: int(QMessageBox.StandardButton.Save))
-    monkeypatch.setattr(
-        QInputDialog, "getText",
-        lambda *_args, **_kwargs: ("Trabajo pendiente", True))
-
-    assert window._confirm_close_with_unsaved_changes()
-    assert window.controller.templates.exists("Trabajo pendiente")
-    assert not window.controller.has_unsaved_changes
-
-
-def test_save_from_close_warning_updates_the_active_template(window, monkeypatch):
-    from PySide6.QtWidgets import QInputDialog, QMessageBox
-
-    element = window.controller.add_text_element()
-    assert window.controller.save_template("Plantilla activa")
-    window.controller.update_text(element.id, "Texto modificado")
-    monkeypatch.setattr(
-        QMessageBox, "exec",
-        lambda _dialog: int(QMessageBox.StandardButton.Save))
-    monkeypatch.setattr(
-        QInputDialog, "getText",
-        lambda *_args, **_kwargs: pytest.fail(
-            "Una plantilla activa no debe volver a pedir el nombre"))
-
-    assert window._confirm_close_with_unsaved_changes()
-    stored = window.controller.templates.get("Plantilla activa")
-    assert stored.elements[0].text == "Texto modificado"
-    assert not window.controller.has_unsaved_changes
-
-
-def test_discard_from_close_warning_allows_closing(window, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
-
-    window.controller.add_text_element()
-    monkeypatch.setattr(
-        QMessageBox, "exec",
-        lambda _dialog: int(QMessageBox.StandardButton.Discard))
-
-    assert window._confirm_close_with_unsaved_changes()
+    assert not _answer_unsaved(window._confirm_close_with_unsaved_changes, choose_cancel)
     assert window.controller.has_unsaved_changes
 
 
-def test_cancel_unsaved_warning_rejects_the_close_event(window, monkeypatch):
+def test_save_from_close_warning_creates_a_template(window):
+    element = window.controller.add_text_element()
+    window.controller.update_text(element.id, "Trabajo en curso")
+
+    def save(dialog):
+        assert dialog.name_input.isVisible()
+        dialog.name_input.setText("Trabajo pendiente")
+        dialog.save_button.click()
+
+    assert _answer_unsaved(window._confirm_close_with_unsaved_changes, save)
+    stored = window.controller.templates.get("Trabajo pendiente")
+    assert stored.elements[0].text == "Trabajo en curso"
+    assert not window.controller.has_unsaved_changes
+
+
+@pytest.mark.parametrize("remove_last_layer", [False, True])
+def test_save_from_close_warning_updates_the_active_template(window, remove_last_layer):
+    element = window.controller.add_text_element()
+    assert window.controller.save_template("Plantilla activa")
+    if remove_last_layer:
+        window.controller.remove_element(element.id)
+    else:
+        window.controller.update_text(element.id, "Texto modificado")
+
+    def save(dialog):
+        assert not dialog.name_input.isVisible()
+        assert dialog.active_label.isVisible() and dialog.active_label.text() == "Plantilla activa"
+        dialog.save_button.click()
+
+    assert _answer_unsaved(window._confirm_close_with_unsaved_changes, save)
+    assert window.controller.templates.names() == ["Plantilla activa"]
+    stored = window.controller.templates.get("Plantilla activa")
+    if remove_last_layer:
+        assert not stored.elements
+    else:
+        assert stored.elements[0].text == "Texto modificado"
+    assert not window.controller.has_unsaved_changes
+
+
+def test_failed_save_keeps_the_same_close_warning_open_for_retry(qapp, window, monkeypatch):
+    controller = window.controller
+    element = controller.add_text_element()
+    controller.update_text(element.id, "No perder")
+    save = controller.templates.save
+    attempts = []
+
+    def fail_once(template):
+        attempts.append(template.name)
+        return None if len(attempts) == 1 else save(template)
+
+    monkeypatch.setattr(controller.templates, "save", fail_once)
+
+    def retry(dialog):
+        dialog.name_input.setText("Pendiente")
+        dialog.save_button.click()
+        assert attempts == ["Pendiente"]
+        assert window.isVisible() and controller.has_unsaved_changes
+        assert not controller.templates.exists("Pendiente")
+        assert QApplication.activeModalWidget() is dialog
+        assert dialog.isVisible() and dialog.name_input.text() == "Pendiente"
+        assert dialog.error.isVisible() and dialog.error.text() == "No se ha podido guardar la plantilla."
+        assert dialog.save_button.isEnabled()
+        dialog.save_button.click()
+
+    _answer_unsaved(window.close, retry)
+    assert attempts == ["Pendiente", "Pendiente"]
+    assert wait_for(qapp, lambda: not window.isVisible())
+    assert controller.templates.get("Pendiente").elements[0].text == "No perder"
+    assert not controller.has_unsaved_changes
+
+
+def test_discard_from_close_warning_allows_closing(window):
+    window.controller.add_text_element()
+    assert _answer_unsaved(window._confirm_close_with_unsaved_changes,
+                           lambda dialog: dialog.discard_button.click())
+    assert window.controller.has_unsaved_changes
+    assert not window.controller.templates.names()
+
+
+def test_cancel_unsaved_warning_rejects_the_close_event(window):
     from PySide6.QtGui import QCloseEvent
 
     window.controller.add_text_element()
-    monkeypatch.setattr(
-        window, "_confirm_close_with_unsaved_changes", lambda: False)
     event = QCloseEvent()
-
-    window.closeEvent(event)
-
+    _answer_unsaved(lambda: window.closeEvent(event), lambda dialog: dialog.cancel_button.click())
     assert not event.isAccepted()
+    assert window.isVisible() and window.controller.has_unsaved_changes
 
 
 def test_theme_switch_keeps_everything_working(qapp, window, workspace):
@@ -1255,6 +1371,7 @@ def test_tutorial_is_non_modal_and_navigable(qapp, window):
         assert not window._tutorial.isModal()
         assert window._tutorial.title.text() == name
         assert all(label.text() for label in window._tutorial.steps)
+        assert all(not card.picture.image.isNull() for card in window._tutorial.cards)
     window._tutorial.back.click()
     assert window._tutorial.topics.currentRow() == len(TOPICS) - 2
     window._tutorial.next.click()
@@ -1269,6 +1386,68 @@ def test_tutorial_is_non_modal_and_navigable(qapp, window):
         for translation in translations:
             assert translation
             assert placeholders(translation) == placeholders(source), source
+
+
+def test_tutorial_screenshots_and_zoom(qapp, window):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage
+    from PySide6.QtTest import QTest
+    from stamper.ui.tutorial import TOPICS, capture_path
+
+    for mode in ("light", "dark"):
+        for topic, (_, instructions) in enumerate(TOPICS):
+            for step in range(len(instructions)):
+                assert not QImage(str(capture_path(topic, step, mode))).isNull()
+    window._open_tutorial(2)
+    dialog = window._tutorial
+    dialog.resize(924, 620)
+    qapp.processEvents()
+    card = dialog.cards[1]
+    original = card.picture.size()
+    card.picture.click()
+    qapp.processEvents()
+    assert card.picture.height() > original.height()
+    assert card.picture.width() > original.width()
+    assert dialog.reduce.isVisible() and not dialog.cards[0].isVisible()
+    QTest.keyClick(dialog, Qt.Key.Key_Escape)
+    assert dialog.isVisible() and all(item.isVisible() for item in dialog.cards)
+    card.picture.click()
+    window._open_tutorial(7)
+    assert not dialog.reduce.isVisible()
+    assert all(item.isVisible() for item in dialog.cards)
+    dialog.close()
+
+
+def test_template_dialog_returns_to_editor_with_saved_or_loaded_selection(window):
+    from PySide6.QtCore import QTimer
+
+    controller = window.controller
+    layer = controller.add_text_element()
+    controller.update_text(layer.id, "Original")
+
+    def save():
+        dialog = window._template_dialog
+        dialog._name.setText("Contratos")
+        QTimer.singleShot(2000, dialog, dialog.reject)
+        dialog._save.click()
+
+    QTimer.singleShot(0, window, save)
+    window._open_templates()
+    assert window.template_combo.currentText() == "Contratos"
+    controller.update_text(layer.id, "Otro modelo")
+    controller.save_template("Modelo")
+
+    def load():
+        dialog = window._template_dialog
+        dialog._search.setText("CONTRATOS")
+        QTimer.singleShot(2000, dialog, dialog.reject)
+        dialog._load.click()
+
+    QTimer.singleShot(0, window, load)
+    window._open_templates()
+    assert window._template_dialog is None
+    assert window.template_combo.currentText() == controller.template_name == "Contratos"
+    assert controller.elements[0].text == "Original"
 
 
 def test_clear_during_import_ignores_late_results(qapp, window, workspace, monkeypatch):
@@ -1584,9 +1763,10 @@ def test_draw_signature_places_new_layer_and_signs_batch(qapp, window, workspace
     assert [p.read_bytes() for p in workspace["documents"]] == originals
 
 
-def test_draw_on_current_pdf_crop_save_and_switch_pages(qapp, window, workspace, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
+def test_draw_on_current_pdf_crop_save_and_switch_pages(qapp, window, workspace):
+    from PySide6.QtCore import QPoint, Qt
     from PySide6.QtGui import QImage
+    from PySide6.QtTest import QTest
     from stamper.ui.ink_dialog import InkDialog
 
     c = window.controller
@@ -1603,15 +1783,26 @@ def test_draw_on_current_pdf_crop_save_and_switch_pages(qapp, window, workspace,
     _write_signature(dialog.canvas)
     assert dialog.save_button.isEnabled()
     ink = dialog.canvas.export_image(False)
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Cancel)
-    dialog.next.click()
+
+    def cancel(warning):
+        assert warning.parentWidget() is dialog
+        assert not warning.save_button.isVisible() and not warning.name_input.isVisible()
+        assert warning.discard_button.isVisible() and warning.cancel_button.isVisible()
+        warning.cancel_button.click()
+
+    _answer_unsaved(dialog.next.click, cancel)
+    assert dialog.page.text() == "Página 1 de 2"
     assert dialog.canvas.export_image(False) == ink and dialog._load_job is None
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Discard)
-    dialog.load_base(workspace["broken"])
+    _answer_unsaved(dialog.next.click, lambda warning: warning.discard_button.click())
+    assert wait_for(qapp, lambda: dialog.page.text() == "Página 2 de 2")
+    assert not dialog.canvas.has_ink
+    _write_signature(dialog.canvas)
+    ink = dialog.canvas.export_image(False)
+    _answer_unsaved(lambda: dialog.load_base(workspace["broken"]),
+                    lambda warning: warning.discard_button.click())
     assert wait_for(qapp, lambda: dialog._load_job is None)
+    assert dialog.notice.text()
     assert dialog.canvas.export_image(False) == ink and dialog._source == source
-    from PySide6.QtCore import QPoint, Qt
-    from PySide6.QtTest import QTest
 
     dialog.crop_button.click()
     center = dialog.canvas.rect().center()
@@ -1966,3 +2157,109 @@ def test_item_checkbox_changes_inclusion_and_can_restore_it(qapp, window, worksp
         assert c.selected.enabled is active
         assert window.inspector_panel.quick.isVisible() is active
         assert bool(c.active_elements) is active
+
+
+def test_ink_dialog_switches_tools_and_keeps_custom_colour(qapp, window, workspace, monkeypatch):
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QColorDialog
+    from stamper.ui.ink_dialog import InkDialog
+
+    c = window.controller
+    editor = InkDialog(c.library, c.pdf_pool, window, document=workspace["documents"][0])
+    editor.show()
+    pump(qapp, rounds=2)
+    editor.ball.click()
+    editor.eraser.click()
+    monkeypatch.setattr(QColorDialog, "getColor", lambda *_: QColor())
+    editor.custom.click()
+    assert editor.eraser.isChecked() and editor.colours.checkedId() == 1
+    monkeypatch.setattr(QColorDialog, "getColor", lambda *_: QColor("#9f174a"))
+    editor.custom.click()
+    assert editor.ball.isChecked() and editor.custom.isChecked()
+    _write_signature(editor.canvas)
+    result = editor.canvas.export_image(False)
+    assert f"{result.width()} × {result.height()} px" in editor.notice.text()
+    assert editor.save_button.isEnabled()
+    editor.guides.button(2).click()
+    assert result == editor.canvas.export_image(False)
+    editor.clear.click()
+    assert not editor.save_button.isEnabled()
+    editor.document_button.click()
+    assert wait_for(qapp, lambda: editor._source is not None)
+    assert all(not button.isVisible() for button in editor.guides.buttons())
+    editor.crop_button.click()
+    assert editor.canvas.crop_mode
+    editor.eraser.click()
+    assert not editor.canvas.crop_mode and editor.eraser.isChecked()
+    editor.blank_button.click()
+    assert editor.ball.isChecked() and not editor.include_base.isChecked()
+    editor.reject()
+    editor.deleteLater()
+
+
+def test_mobile_signature_favorite_and_editable_copy(qapp, window, workspace, monkeypatch):
+    from PySide6.QtGui import QColor
+    from stamper.services.mobile_ink import Drawing
+    from stamper.ui import mobile_dialog
+    from stamper.ui.ink_dialog import InkDialog
+
+    c = window.controller
+    monkeypatch.setattr(mobile_dialog, "network_options", lambda: [("Test", "127.0.0.1")])
+    editor = InkDialog(c.library, c.pdf_pool, window, settings=c.settings)
+    editor.show()
+    editor._apply_style(False, QColor("#932721"), 5.2)
+    editor.favorites.star.click()
+    pump(qapp, rounds=2)
+    received = Drawing([[(.1, .9), (.44, .1), (.77, .35)], [(.15, .95), (.78, .88)]], 2.1)
+
+    def simulate_phone(dialog):
+        dialog.show()
+        qapp.processEvents()
+        assert dialog._session.active and not dialog.code.pixmap().isNull()
+        first = dialog._session
+        page = first.assets[first.path][0]
+        assert b'data-colour="#932721" data-width="5.2" data-fountain="0"' in page
+        dialog.refresh.click()
+        assert not first.active and dialog._session.url != first.url
+        assert dialog._session.accept(received)
+        dialog._poll()
+        assert not dialog.isVisible() and dialog._session is None
+        return dialog.result()
+
+    monkeypatch.setattr(mobile_dialog.MobileDialog, "exec", simulate_phone)
+    editor._sign_from_mobile()
+    assert editor.canvas.has_ink and editor.save_button.isEnabled()
+    editor.undo.click()
+    assert not editor.canvas.has_ink
+    editor.redo.click()
+    assert editor.canvas.has_ink
+    editor.name.setText("Móvil")
+    editor.save_button.click()
+    assert wait_for(qapp, lambda: editor.stamp is not None)
+    original = editor.stamp
+    ink = c.library.load_ink(original.id)
+    assert original.editable and ink
+    copy = InkDialog(c.library, c.pdf_pool, window, settings=c.settings)
+    assert copy.favorites.star.isChecked() and copy.custom.isChecked()
+    assert copy.ball.isChecked() and copy.width_slider.value() == 52
+    assert copy.restore_stamp(original)
+    copy.show()
+    assert not copy.canvas.modified and not copy.place_after.isChecked()
+    assert copy.canvas.last_pen == (QColor("#932721"), 5.2, False)
+    assert copy.canvas.add_normalized_strokes([[(0, 0), (1, 0)]], 1)
+    copy.save_button.click()
+    assert wait_for(qapp, lambda: copy.stamp is not None)
+    assert copy.stamp.id != original.id and copy.stamp.editable
+    assert c.library.load_ink(copy.stamp.id) != ink
+    assert c.library.load_ink(original.id) == ink
+
+
+def test_mobile_no_network_shows_retry_without_starting_listener(qapp, window, monkeypatch):
+    from stamper.ui import mobile_dialog
+    monkeypatch.setattr(mobile_dialog, "network_options", lambda: [])
+    dialog = mobile_dialog.MobileDialog(window)
+    dialog.show()
+    qapp.processEvents()
+    assert dialog._session is None and not dialog._timer.isActive()
+    assert dialog.code.text() and dialog.refresh.isEnabled()
+    dialog.reject()

@@ -117,11 +117,17 @@ class MainMenuBar(QMenuBar):
                                    ("Ctrl+Return", "Ctrl+Enter"))
         self.export.setEnabled(False)
         menu.addSeparator()
+        self._action(menu, tr("Configuración"), w._open_settings, "Ctrl+,",
+                     role=Role.PreferencesRole)
+        if self.isNativeMenuBar():
+            # Cocoa mueve el comando con PreferencesRole al menú de la app.
+            # Mantener también la entrada en Archivo sin duplicar el atajo.
+            self._action(menu, tr("Configuración"), w._open_settings)
+        menu.addSeparator()
         self._action(menu, tr("Cerrar"), w.close, Key.Close)
         self._action(menu, tr("Salir"), w.close, "Ctrl+Q", role=Role.QuitRole)
 
     def _edit_menu(self) -> None:
-        w = self._window
         menu = self._menu(tr("Edición"))
         menu.aboutToShow.connect(self._clipboard_changed)
         self.undo = self._action(menu, tr("Deshacer"), lambda: self._edit("undo"), Key.Undo)
@@ -131,9 +137,6 @@ class MainMenuBar(QMenuBar):
         self.cut = self._action(menu, tr("Cortar"), lambda: self._edit("cut"), Key.Cut)
         self.copy = self._action(menu, tr("Copiar"), lambda: self._edit("copy"), Key.Copy)
         self.paste = self._action(menu, tr("Pegar"), lambda: self._edit("paste"), Key.Paste)
-        menu.addSeparator()
-        self._action(menu, tr("Configuración"), w._open_settings, "Ctrl+,",
-                     role=Role.PreferencesRole)
 
     def _selection_menu(self) -> None:
         w, c = self._window, self._controller

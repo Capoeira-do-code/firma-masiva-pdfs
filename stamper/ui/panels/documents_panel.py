@@ -9,18 +9,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QItemSelectionModel, QModelIndex, QPoint, Qt, Signal
-from PySide6.QtGui import QAction, QFontMetrics, QKeySequence
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFrame, QHBoxLayout,
-                               QLabel, QListView, QMenu, QStackedWidget,
+from PySide6.QtCore import QEvent, QItemSelectionModel, QModelIndex, QPoint, Qt, Signal
+from PySide6.QtGui import QAction, QFont, QFontMetrics, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout,
+                               QLabel, QLineEdit, QListView, QMenu, QSizePolicy, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from ..i18n import tr
 from ...core.batch import ItemStatus
+from .. import icons, theme
+from ..controls import Switch
 from ..documents_model import DocumentDelegate, DocumentEntry, DocumentsModel
-from ..theme import Space, display_font
-from ..widgets import (Hint, IconButton, LabeledButton,
-                       Separator)
+from ..i18n import fold, tr
+from ..theme import Space
+from ..widgets import Hint, IconButton, LabeledButton, Separator
 
 
 class DocumentsPanel(QFrame):
@@ -43,22 +44,34 @@ class DocumentsPanel(QFrame):
         self._discovery_active = False
         self._discovery_found = 0
         self._discovery_folders = 0
+        self._matches: list[int] = []
+        self._match = 0
+        self._scroll_before_find = 0
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(Space.MD, Space.LG, Space.MD, Space.LG)
-        layout.setSpacing(Space.MD)
+        layout.setContentsMargins(Space.SM, Space.MD, Space.SM, Space.MD)
+        layout.setSpacing(10)
 
         # --- cabecera -------------------------------------------------
         header = QHBoxLayout()
-        header.setSpacing(Space.SM)
+        header.setContentsMargins(Space.XS, 0, 0, 0)
+        header.setSpacing(Space.XS)
         self.title = QLabel(tr("Documentos"))
-        self._title_width = QFontMetrics(display_font(25)).horizontalAdvance(self.title.text())
-        header.addSpacing(3)
+        self.title.setAccessibleName(self.title.text())
         header.addWidget(self.title)
         self._count_label = QLabel("0")
-        self._count_label.setObjectName("Count")
-        header.addWidget(self._count_label)
+        self._count_label.setObjectName("Hint")
+        self._count_label.setMargin(2)
+        header.addWidget(self._count_label, 0, Qt.AlignmentFlag.AlignVCenter)
         header.addStretch(1)
+        find = QKeySequence(QKeySequence.StandardKey.Find)
+        self._find_button = IconButton(
+            "search", f"{tr('Nombre del archivo')} ({find.toString(QKeySequence.NativeText)})",
+            self, button_size=26, size=16, checkable=True)
+        self._find_button.toggled.connect(self._toggle_find)
+        header.addWidget(self._find_button)
+        shortcut = QShortcut(find, self, self._focus_find)
+        shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._clear_button = IconButton("trash", tr("Vaciar la lista"), self,
                                        button_size=26, size=15)
         self._clear_button.clicked.connect(self._confirm_clear)
@@ -67,32 +80,59 @@ class DocumentsPanel(QFrame):
 
         # --- acciones -------------------------------------------------
         actions = QHBoxLayout()
-        actions.setSpacing(Space.SM)
+        actions.setContentsMargins(Space.XS, 0, Space.XS, 0)
+        actions.setSpacing(6)
         self._add_files = LabeledButton("plus", "PDFs", self)
         self._add_files.setToolTip(tr("Añadir archivos PDF (Ctrl+O)"))
         self._add_files.clicked.connect(self.add_files_requested.emit)
         self._add_folder = LabeledButton("folder-plus", tr("Carpeta"), self)
         self._add_folder.setToolTip(tr("Añadir todos los PDFs de una carpeta"))
         self._add_folder.clicked.connect(self.add_folder_requested.emit)
+        for button in (self._add_files, self._add_folder):
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            button.setAccessibleName(button.text())
         actions.addWidget(self._add_files, 1)
         actions.addWidget(self._add_folder, 1)
         layout.addLayout(actions)
+        folders = QHBoxLayout()
+        folders.setContentsMargins(Space.XS, 0, Space.XS, 0)
+        self._subfolders = Switch(tr("Incluir subcarpetas"), self)
+        self._subfolders.setAccessibleName(self._subfolders.text())
+        self._subfolders.setToolTip(
+            tr("Al añadir una carpeta, buscar también dentro de sus subcarpetas"))
+        self._subfolders.setChecked(True)
+        self._subfolders.toggled.connect(self.subfolders_toggled.emit)
+        folders.addWidget(self._subfolders)
+        folders.addStretch()
+        layout.addLayout(folders)
+        layout.addWidget(Separator())
+        self._find_bar = self._build_find_bar()
+        layout.addWidget(self._find_bar)
 
         # --- lista o estado vacío -------------------------------------
         self._stack = QStackedWidget(self)
 
         empty_holder = QWidget()
         empty_layout = QVBoxLayout(empty_holder)
-        empty_layout.setContentsMargins(Space.SM, Space.XL, Space.SM, 0)
+        empty_layout.setContentsMargins(Space.SM, 0, Space.SM, 0)
+        empty_layout.setSpacing(Space.SM)
+        empty_layout.addStretch(1)
+        self._empty_icon = QLabel()
+        empty_layout.addWidget(self._empty_icon, 0, Qt.AlignmentFlag.AlignCenter)
         empty_hint = Hint(tr("Aquí verás los archivos del lote y el estado de cada uno."))
         empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        policy = empty_hint.sizePolicy()
+        policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+        empty_hint.setSizePolicy(policy)
         empty_layout.addWidget(empty_hint)
         empty_layout.addStretch(1)
         self._stack.addWidget(empty_holder)
 
         self.list_view = QListView(self)
+        self.list_view.setAccessibleName(tr("Documentos"))
         self.list_view.setModel(model)
-        self.list_view.setItemDelegate(DocumentDelegate(self.list_view, pool=pool))
+        self._delegate = DocumentDelegate(self.list_view, pool=pool)
+        self.list_view.setItemDelegate(self._delegate)
         self.list_view.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection)
         self.list_view.setUniformItemSizes(True)
@@ -101,6 +141,7 @@ class DocumentsPanel(QFrame):
         self.list_view.setMouseTracking(True)
         self.list_view.setVerticalScrollMode(
             QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.list_view.verticalScrollBar().rangeChanged.connect(self._ensure_match_visible)
         self.list_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list_view.customContextMenuRequested.connect(self._show_menu)
         self.list_view.doubleClicked.connect(self._on_double_clicked)
@@ -108,31 +149,126 @@ class DocumentsPanel(QFrame):
         layout.addWidget(self._stack, 1)
 
         # --- pie ------------------------------------------------------
-        layout.addWidget(Separator())
-        self._subfolders = QCheckBox(tr("Incluir subcarpetas"), self)
-        self._subfolders.setToolTip(
-            tr("Al añadir una carpeta, buscar también dentro de sus subcarpetas"))
-        self._subfolders.setChecked(True)
-        self._subfolders.toggled.connect(self.subfolders_toggled.emit)
-        layout.addWidget(self._subfolders)
-
-        self._summary = QLabel()
-        self._summary.setWordWrap(True)
-        self._summary.setObjectName("Hint")
-        layout.addWidget(self._summary)
+        self._summary_rule = Separator()
+        layout.addWidget(self._summary_rule)
+        footer = QHBoxLayout()
+        footer.setContentsMargins(Space.XS, 0, Space.XS, 0)
+        footer.setSpacing(Space.SM)
+        self._summary_icon = QLabel()
+        footer.addWidget(self._summary_icon, 0, Qt.AlignmentFlag.AlignTop)
+        self._summary = Hint()
+        footer.addWidget(self._summary, 1)
+        layout.addLayout(footer)
+        self.refresh_icon()
 
         # --- atajos ---------------------------------------------------
-        remove_action = QAction(tr("Quitar de la lista"), self)
+        remove_action = QAction(tr("Quitar de la lista"), self.list_view)
         remove_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Delete))
-        remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        remove_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
         remove_action.triggered.connect(self.remove_selected)
-        self.addAction(remove_action)
+        self.list_view.addAction(remove_action)
 
         model.countChanged.connect(self._on_count_changed)
         model.dataChanged.connect(lambda *_: self._refresh_summary())
         self.list_view.selectionModel().selectionChanged.connect(
             lambda *_: self._emit_selection())
         self._on_count_changed(model.rowCount())
+
+    def refresh_icon(self) -> None:
+        p = theme.active_palette()
+        ratio = self.devicePixelRatioF()
+        self._empty_icon.setPixmap(icons.pixmap("file-plus", p.text_faint, 30, ratio, 1.5))
+        self._summary_icon.setPixmap(icons.pixmap("layers", p.text_muted, 15, ratio))
+
+    # ------------------------------------------------------------------
+    # Localizar archivos sin cambiar el PDF activo ni la selección múltiple
+    # ------------------------------------------------------------------
+    def _build_find_bar(self) -> QWidget:
+        bar = QWidget(self)
+        line = QHBoxLayout(bar)
+        line.setContentsMargins(Space.XS, 0, Space.XS, 0)
+        line.setSpacing(2)
+        self._search = QLineEdit(bar)
+        self._search.setPlaceholderText(tr("Nombre del archivo"))
+        self._search.setAccessibleName(self._search.placeholderText())
+        self._search.setClearButtonEnabled(True)
+        self._search.installEventFilter(self)
+        self._search.textChanged.connect(self._find_matches)
+        line.addWidget(self._search, 1)
+        self._results = QLabel()
+        self._results.setObjectName("Hint")
+        self._results.setMargin(2)
+        line.addWidget(self._results)
+        self._prev = IconButton("chevron-up", tr("Anterior"), bar, size=15, button_size=23)
+        self._next = IconButton("chevron-down", tr("Siguiente"), bar, size=15, button_size=23)
+        # Mantener el foco en el campo al pulsar una flecha con el ratón.
+        self._prev.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self._next.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self._prev.clicked.connect(lambda: self._step(-1))
+        self._next.clicked.connect(lambda: self._step(1))
+        line.addWidget(self._prev)
+        line.addWidget(self._next)
+        bar.hide()
+        return bar
+
+    def _focus_find(self) -> None:
+        if self._find_button.isEnabled():
+            self._find_button.setChecked(True)
+            self._search.setFocus()
+            self._search.selectAll()
+
+    def _toggle_find(self, visible: bool) -> None:
+        self._find_bar.setVisible(visible)
+        if visible:
+            self._scroll_before_find = self.list_view.verticalScrollBar().value()
+            self._find_matches()
+            self._search.setFocus()
+        else:
+            self._search.clear()
+            self.list_view.setFocus()
+            self.list_view.verticalScrollBar().setValue(self._scroll_before_find)
+            self.list_view.scrollTo(self.list_view.currentIndex())
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if watched is self._search and event.type() == QEvent.Type.KeyPress:
+            if event.key() == Qt.Key.Key_Escape:
+                self._find_button.setChecked(False)
+                return True
+            if event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                back = event.key() == Qt.Key.Key_Up or event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+                self._step(-1 if back else 1)
+                return True
+        return super().eventFilter(watched, event)
+
+    def _find_matches(self) -> None:
+        query = fold(self._search.text().strip())
+        self._match = 0
+        self._matches = []
+        if query:
+            self._matches = [row for row, entry in enumerate(self._model.entries)
+                             if query in fold(entry.name)]
+        for button in (self._prev, self._next):
+            button.setVisible(bool(query))
+            button.setEnabled(len(self._matches) > 1)
+        self._step(0)
+
+    def _ensure_match_visible(self) -> None:
+        if self._matches:
+            self.list_view.scrollTo(self._model.index(self._matches[self._match], 0))
+
+    def _step(self, direction: int) -> None:
+        if not self._matches:
+            missing = bool(self._search.text().strip())
+            self._results.setText("0" if missing else "")
+            self._results.setToolTip(tr("Sin resultados") if missing else "")
+            self._delegate.set_match(-1)
+            return
+        self._match = (self._match + direction) % len(self._matches)
+        row = self._matches[self._match]
+        self._results.setText(f"{self._match + 1}/{len(self._matches)}")
+        self._results.setToolTip(self._model.entry(row).name)
+        self._delegate.set_match(row)
+        self.list_view.scrollTo(self._model.index(row, 0), QAbstractItemView.ScrollHint.PositionAtCenter)
 
     # ------------------------------------------------------------------
     # Estado
@@ -147,8 +283,24 @@ class DocumentsPanel(QFrame):
 
     def fit_title(self) -> None:
         """Ajustar el título también cuando el tema restablece las fuentes de Qt."""
-        room = self.contentsRect().width() - self._count_label.sizeHint().width() - 74
-        self.title.setFont(display_font(max(14, min(25, int(25 * room / max(self._title_width, 1))))))
+        width = self.contentsRect().width()
+        room = width - self._count_label.sizeHint().width() - 88
+        font = QFont(self.font())
+        font.setWeight(QFont.Weight.DemiBold)
+        font.setPixelSize(17)
+        name = self.title.accessibleName()
+        if QFontMetrics(font).horizontalAdvance(name) > room:
+            font.setPixelSize(15)
+        self.title.setFont(font)
+        self.title.setText(QFontMetrics(font).elidedText(name, Qt.TextElideMode.ElideRight, room))
+        self.title.setToolTip(name if name != self.title.text() else "")
+        folder = self._add_folder.accessibleName()
+        fits = self._add_folder.fontMetrics().horizontalAdvance(folder) <= (width - 30) // 2 - 40
+        self._add_folder.setText(folder if fits else "")
+        metrics = self._subfolders.fontMetrics()
+        available = width - Switch.TEXT_OFFSET - 2 * (Space.SM + Space.XS)
+        self._subfolders.setText(metrics.elidedText(
+            self._subfolders.accessibleName(), Qt.TextElideMode.ElideRight, available))
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -158,6 +310,11 @@ class DocumentsPanel(QFrame):
         self._count_label.setText(str(count))
         self.fit_title()
         self._clear_button.setEnabled(count > 0 or self._discovery_active)
+        self._find_button.setEnabled(count > 0)
+        if not count:
+            self._find_button.setChecked(False)
+        elif self._find_button.isChecked():
+            self._find_matches()
         self._stack.setCurrentIndex(1 if count else 0)
         self._refresh_summary()
         if count and not self.list_view.selectionModel().hasSelection():
@@ -165,6 +322,8 @@ class DocumentsPanel(QFrame):
 
     def _refresh_summary(self) -> None:
         count = self._model.rowCount()
+        for widget in (self._summary_rule, self._summary_icon, self._summary):
+            widget.setVisible(bool(count or self._discovery_active))
         if not count and not self._discovery_active:
             self._summary.clear()
             return
@@ -177,14 +336,18 @@ class DocumentsPanel(QFrame):
                 text += tr("  ·  {0} pag.", pages) if pages != 1 else tr("  ·  1 pag.")
         counts = self._model.status_counts()
         extras = []
-        if counts[ItemStatus.DONE]:
-            extras.append(tr("{0} completados", counts[ItemStatus.DONE]))
+        done = counts[ItemStatus.DONE]
+        skipped = counts[ItemStatus.SKIPPED]
+        if done:
+            extras.append(tr("{0} completados", done) if done > 1
+                          else f"1 {tr('Completado').lower()}")
         if counts[ItemStatus.ERROR]:
             extras.append(tr("{0} con error", counts[ItemStatus.ERROR]))
-        if counts[ItemStatus.SKIPPED]:
-            extras.append(tr("{0} omitidos", counts[ItemStatus.SKIPPED]))
+        if skipped:
+            extras.append(tr("{0} omitidos", skipped) if skipped > 1
+                          else f"1 {tr('Omitido').lower()}")
         if extras:
-            text += "  ·  " + ", ".join(extras)
+            text += "\n" + ", ".join(item.replace(" ", "\u00a0") for item in extras)
         if self._discovery_active:
             scanning = tr("Buscando… {0} carpetas", self._discovery_folders)
             if self._discovery_found:
@@ -199,7 +362,6 @@ class DocumentsPanel(QFrame):
         self._discovery_found = max(int(found), 0)
         self._discovery_folders = max(int(folders), 0)
         self._clear_button.setEnabled(active or self._model.rowCount() > 0)
-        self._summary.setWordWrap(True)
         self._refresh_summary()
 
     # ------------------------------------------------------------------

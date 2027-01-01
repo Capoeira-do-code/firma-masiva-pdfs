@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="$lang" dir="$direction">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Firma Masiva PDF</title>
+  <link rel="stylesheet" href="mobile.css">
+  <script defer src="nacl-fast.min.js"></script>
+  <script defer src="mobile.js"></script>
+</head>
+<body>
+  <header>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 17C7 15 16 2 11 3S1 23 10 16L15 11c-2 6 0 6 3 3q1-1 2 0t2 0M3 21l17-2"/></svg>
+    Firma Masiva PDF
+  </header>
+  <main>
+    <section id="paper">
+      <div id="guide">$sign</div>
+      <canvas aria-label="$sign" data-colour="$colour" data-width="$width" data-fountain="$fountain"></canvas>
+    </section>
+    <nav>
+      <button id="undo" disabled>
+        <svg viewBox="0 0 24 24"><path d="M4 10h10a6 6 0 0 1 0 12h-2M9 5l-5 5 5 5"/></svg>$undo
+      </button>
+      <button id="redo" disabled>
+        <svg viewBox="0 0 24 24"><path d="M20 10H10a6 6 0 0 0 0 12h2M15 5l5 5-5 5"/></svg>$redo
+      </button>
+      <button id="clear" disabled>
+        <svg viewBox="0 0 24 24"><path d="M3 6h18M10 10v7m4-7v7M8 6V3h8v3M5 6l1 15h12l1-15"/></svg>$clear
+      </button>
+    </nav>
+    <div id="result" role="status" hidden>
+      <svg viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg>$success
+    </div>
+  </main>
+  <footer>
+    <div id="error" role="alert" hidden>$error</div>
+    <button id="submit" disabled>$send
+      <svg viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+    </button>
+  </footer>
+</body>
+</html>

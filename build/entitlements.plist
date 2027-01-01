@@ -5,8 +5,8 @@
 <dict>
     <!--
       Permisos minimos para notarizar la aplicacion.
-      Deliberadamente NO se piden: red, camara, microfono, ubicacion ni
-      contactos. La aplicacion trabaja solo con archivos locales.
+      La firma por QR usa la red local bajo demanda. La camara se usa
+      desde el telefono. El paquete no utiliza App Sandbox.
     -->
 
     <!-- PyInstaller carga codigo desde su propio paquete. -->

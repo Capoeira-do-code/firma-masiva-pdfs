@@ -4,14 +4,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel,
                                QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
 from .. import icons, theme
+from ..controls import Switch
 from ..i18n import tr
-from ..widgets import LabeledButton, Separator
+from ..widgets import IconTile, LabeledButton, Separator
 
 
 class Workspace(QWidget):
@@ -129,23 +130,35 @@ class _Link(QPushButton):
         self.setObjectName("StartLink")
         self.setAccessibleName(label)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.symbol = symbol
         row = QHBoxLayout(self)
-        row.setContentsMargins(2, 0, 4, 0)
-        row.setSpacing(14)
-        self.icon_label = QLabel()
-        row.addWidget(self.icon_label)
-        row.addWidget(QLabel(label), 1)
+        row.setContentsMargins(9, 0, 11, 0)
+        row.setSpacing(12)
+        row.addWidget(IconTile(symbol, 32))
+        self.label = QLabel(label)
+        self.label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        row.addWidget(self.label, 1)
         self.arrow = QLabel()
+        self.arrow.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         row.addWidget(self.arrow)
+        self.refresh_icon()
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return self.layout().sizeHint()
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        super().enterEvent(event)
+        self.refresh_icon()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        super().leaveEvent(event)
         self.refresh_icon()
 
     def refresh_icon(self) -> None:
         p = theme.active_palette()
         ratio = self.devicePixelRatioF()
-        arrow = "arrow-left" if self.isRightToLeft() else "arrow-right"
-        self.icon_label.setPixmap(icons.pixmap(self.symbol, p.text, 20, ratio, 1.65))
-        self.arrow.setPixmap(icons.pixmap(arrow, p.text_muted, 17, ratio, 1.5))
+        arrow = "chevron-left" if self.isRightToLeft() else "chevron-right"
+        ink = p.text if self.underMouse() else p.text_faint
+        self.arrow.setPixmap(icons.pixmap(arrow, ink, 17, ratio, 2))
 
 
 class StartPanel(QFrame):
@@ -173,33 +186,44 @@ class StartPanel(QFrame):
         actions.addStretch()
         box.addLayout(actions)
         box.addSpacing(16)
-        self.subfolders = QCheckBox(tr("Incluir subcarpetas"))
+        self.subfolders = Switch(tr("Incluir subcarpetas"))
         box.addWidget(self.subfolders)
         box.addStretch(5)
+        group = QFrame()
+        group.setObjectName("StartLinks")
+        links = QVBoxLayout(group)
+        links.setContentsMargins(5, 4, 5, 4)
+        links.setSpacing(0)
         self.library = _Link("signature", tr("Sellos y firmas"))
         self.library.arrow.hide()
         self.signatures = LabeledButton("arrow-down", tr("Importar firmas"))
         self.signatures.setObjectName("ImportLink")
         first = QHBoxLayout()
-        first.addWidget(self.library, 1)
+        first.setContentsMargins(0, 0, 10, 0)
+        # El hueco entre las dos acciones no debe activar ninguna de ellas.
+        first.addWidget(self.library)
+        first.addStretch(1)
         first.addWidget(self.signatures)
-        box.addWidget(Separator())
-        box.addLayout(first)
+        links.addLayout(first)
         self.templates = _Link("template", tr("Plantillas"))
         self.history = _Link("clock", tr("Lotes recientes"))
         for link in (self.templates, self.history):
-            box.addWidget(Separator())
-            box.addWidget(link)
+            rule = QHBoxLayout()
+            rule.setContentsMargins(52, 0, 12, 0)
+            rule.addWidget(Separator())
+            links.addLayout(rule)
+            links.addWidget(link)
+        box.addWidget(group)
         box.addStretch(2)
 
     def resizeEvent(self, event) -> None:
         gutter = max(round(self.width() * .115), (self.width() - 540) // 2)
         # En traducciones largas cedemos primero el espacio de los márgenes.
         required = max(self.files.sizeHint().width() + self.folder.sizeHint().width() + 12,
-                       self.library.layout().sizeHint().width() + self.signatures.sizeHint().width() + 16)
+                       self.library.layout().sizeHint().width() + self.signatures.sizeHint().width() + 26)
         gutter = min(gutter, max(16, (self.width() - required) // 2))
         self.layout().setContentsMargins(gutter, 0, gutter, 0)
         self.headline.setFixedHeight(min(228, round(self.height() * .26)))
         for link in (self.library, self.templates, self.history):
-            link.setFixedHeight(min(60, max(44, self.height() // 14)))
+            link.setFixedHeight(min(62, max(46, self.height() // 12)))
         super().resizeEvent(event)

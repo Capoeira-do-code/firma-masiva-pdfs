@@ -56,7 +56,7 @@ class _Point(QAbstractButton):
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setPen(Qt.PenStyle.NoPen)
             if self.hasFocus() or self.underMouse() or self.isChecked():
-                painter.setBrush(QColor(p.accent_soft))
+                painter.setBrush(QColor(p.accent_soft if self.isChecked() else p.border))
                 if self.hasFocus():
                     painter.setPen(QPen(QColor(p.handle), 1))
                 painter.drawEllipse(center, 10, 10)
@@ -67,7 +67,7 @@ class _Point(QAbstractButton):
                 painter.setBrush(QColor(p.surface))
                 painter.drawEllipse(center, 2, 2)
             else:
-                painter.setBrush(QColor(p.handle if self.underMouse() else p.text_faint))
+                painter.setBrush(QColor(p.text if self.underMouse() else p.text_faint))
                 painter.drawEllipse(center, 2.7, 2.7)
 
 
@@ -137,14 +137,14 @@ class QuickPlacement(QFrame):
         self._element_id: str | None = None
         self._preview: Placement | None = None
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(24)
 
         left = QVBoxLayout()
         left.setSpacing(10)
         position = SectionTitle(tr("Posición"))
         position.setWordWrap(True)
-        position.setMaximumWidth(110)
+        position.setMaximumWidth(134)
         left.addWidget(position)
         self.page = _Page()
         self.page.chosen.connect(self._place)
@@ -167,6 +167,7 @@ class QuickPlacement(QFrame):
         heading.addWidget(title, 1)
         self.value = QLabel()
         self.value.setObjectName("Hint")
+        self.value.setStyleSheet("font-size: 13px; font-weight: 500;")
         self.value.setToolTip(tr("Ancho"))
         heading.addWidget(self.value)
         sizes.addLayout(heading)

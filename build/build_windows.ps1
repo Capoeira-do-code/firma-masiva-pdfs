@@ -37,7 +37,7 @@ $workDir = Join-Path $buildDir "work\windows"
 $outDir = Join-Path $buildDir "out"
 $exeName = "FirmaMasivaPDF"
 $appName = "Firma Masiva PDF"
-$version = "1.5.0"
+$version = "1.6.0"
 
 function Write-Step([string]$text) {
     Write-Host ""
@@ -201,7 +201,7 @@ try {
 
     # --- dependencias -----------------------------------------------------
     Write-Step "Comprobando las dependencias"
-    $missing = Invoke-Native $python @("-c", "import PySide6, pymupdf, PIL, certifi, PyInstaller") -AllowFailure
+    $missing = Invoke-Native $python @("-c", "import PySide6, pymupdf, PIL, certifi, segno, nacl.secret, PyInstaller") -AllowFailure
     if ($missing -ne 0) {
         Write-Host "   Instalando lo que falta..." -ForegroundColor Yellow
         $null = Invoke-Native $python @("-m", "pip", "install", "-r",

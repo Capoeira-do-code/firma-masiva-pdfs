@@ -4,8 +4,8 @@
     python main.py                 abre la aplicación
     python main.py a.pdf b.pdf     abre la aplicación con esos PDFs en la lista
 
-Todo el proceso es local: no se envía nada a ningún servidor y no hace falta
-conexión a Internet.
+Los PDF se procesan en el equipo. La firma opcional por QR recibe únicamente
+los trazos desde el teléfono a través de la red local.
 
 Este archivo se encarga también de que un fallo al arrancar **se vea**. En la
 versión empaquetada no hay consola: sin esto, cualquier problema de instalación
@@ -42,7 +42,11 @@ def _crash_log_path() -> Path:
 def _report(title: str, message: str, detail: str) -> None:
     """Deja constancia del fallo por todos los medios disponibles."""
     body = f"{title}\n\n{message}\n\n{detail}"
-    print(body, file=sys.stderr)
+    if sys.stderr:
+        print(body, file=sys.stderr)
+    # Los procesos sin ventana no deben bloquearse ni tocar el perfil real.
+    if sys.argv[1:2] in (["--smoke-test"], ["--capture-tutorial"]):
+        return
 
     target = None
     try:

@@ -14,28 +14,25 @@ from __future__ import annotations
 import os
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
 from typing import Iterable, Sequence
 
 from PySide6.QtCore import (QAbstractListModel, QEvent, QModelIndex, QRect, QSize,
                             Qt, QThreadPool, Signal, Slot)
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QLinearGradient, QPainter,
-                           QPainterPath, QPixmap)
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap
 from PySide6.QtWidgets import (QListView, QStyle, QStyledItemDelegate,
                                QStyleOptionViewItem)
 
-from .i18n import tr
 from ..core.batch import ItemStatus
 from ..core.pdf_engine import DocumentInfo, PDFEngine
 from ..core.units import describe_page_size
-from . import theme
+from . import icons, theme
+from .i18n import tr
 from .theme import Radius
 from .workers import RenderResult, RenderTask
 
-ROW_HEIGHT = 68
+ROW_HEIGHT = 66
 PAD_X = 10
-ICON_SIZE = 16
 
 
 def human_size(size: int) -> str:
@@ -74,12 +71,12 @@ class DocumentEntry:
     def page_count(self) -> int:
         return self.info.page_count if self.info else 0
 
-    def subtitle(self) -> str:
-        """Segunda línea: páginas, tamaño y tamaño de página."""
+    def subtitle_parts(self) -> list[str]:
+        """Datos por orden de prioridad para paneles estrechos."""
         if self.metadata_error:
-            return self.metadata_error
+            return [self.metadata_error]
         if self.info is None:
-            return tr("Leyendo…")
+            return [tr("Leyendo…")]
         pages = tr("{0} pag.", self.info.page_count) if self.info.page_count != 1 else tr("1 pag.")
         parts = [pages, human_size(self.info.file_size)]
         if self.info.pages:
@@ -87,7 +84,10 @@ class DocumentEntry:
             parts.append(describe_page_size(first.width, first.height))
             if first.rotation:
                 parts.append(f"{first.rotation}°")
-        return "  ·  ".join(parts)
+        return parts
+
+    def subtitle(self) -> str:
+        return "  ·  ".join(self.subtitle_parts())
 
     def status_text(self) -> str:
         if self.status is ItemStatus.PENDING and self.metadata_error:
@@ -136,12 +136,12 @@ class DocumentsModel(QAbstractListModel):
         if not index.isValid() or not (0 <= index.row() < len(self._entries)):
             return None
         entry = self._entries[index.row()]
-        if role == Qt.ItemDataRole.DisplayRole:
+        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.AccessibleTextRole):
             return entry.name
         if role == self.ENTRY_ROLE:
             return entry
-        if role == Qt.ItemDataRole.ToolTipRole:
-            lines = [str(entry.path), entry.subtitle()]
+        if role in (Qt.ItemDataRole.ToolTipRole, Qt.ItemDataRole.AccessibleDescriptionRole):
+            lines = [str(entry.path), entry.status_text(), entry.subtitle()]
             if entry.message:
                 lines.append(entry.message)
             lines.extend(entry.warnings)
@@ -317,13 +317,14 @@ class DocumentsModel(QAbstractListModel):
 class DocumentDelegate(QStyledItemDelegate):
     """Nombre en la primera línea, estado y metadatos en la segunda."""
 
-    _PAPER = QSize(36, 49)
+    _PAPER = QSize(34, 46)
     _CACHE_LIMIT = 128
 
     def __init__(self, parent: QListView | None = None, *,
                  pool: QThreadPool | None = None) -> None:
         super().__init__(parent)
         self._pool = pool
+        self._match_row = -1
         self._engine = PDFEngine()
         self._thumbnails: OrderedDict[Path, tuple[DocumentInfo, QPixmap | None]] = OrderedDict()
         self._pending: tuple[RenderTask, Path, DocumentInfo] | None = None
@@ -341,6 +342,11 @@ class DocumentDelegate(QStyledItemDelegate):
     def _reset(self) -> None:
         self._cancel()
         self._thumbnails.clear()
+
+    def set_match(self, row: int) -> None:
+        """Resaltar la coincidencia sin tocar el modelo de selección del visor."""
+        self._match_row = row
+        self.parent().viewport().update()
 
     def eventFilter(self, watched, event):          # noqa: N802
         if watched is self.parent():
@@ -403,43 +409,22 @@ class DocumentDelegate(QStyledItemDelegate):
         return QSize(1, max(ROW_HEIGHT, option.fontMetrics.height() * 2 + 14))
 
     @staticmethod
-    @lru_cache(maxsize=6)
-    def _pdf_icon(ratio: float, dark: bool) -> QPixmap:
-        """Hoja con esquina doblada. Se rasteriza una vez por escala y tema."""
-        icon = QPixmap(round(24 * ratio), round(30 * ratio))
-        icon.setDevicePixelRatio(ratio)
-        icon.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(icon)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        page = QPainterPath()
-        page.moveTo(4, 0)
-        page.lineTo(16, 0)
-        page.lineTo(24, 8)
-        page.lineTo(24, 26)
-        page.quadTo(24, 30, 20, 30)
-        page.lineTo(4, 30)
-        page.quadTo(0, 30, 0, 26)
-        page.lineTo(0, 4)
-        page.quadTo(0, 0, 4, 0)
-        ink = QLinearGradient(0, 0, 0, 30)
-        ink.setColorAt(0, QColor("#FD644B" if dark else "#F85338"))
-        ink.setColorAt(1, QColor("#D93723" if dark else "#CD301C"))
-        painter.fillPath(page, ink)
-
-        fold = QPainterPath()
-        fold.moveTo(16, 0)
-        fold.lineTo(16, 5)
-        fold.quadTo(16, 8, 19, 8)
-        fold.lineTo(24, 8)
-        painter.fillPath(fold, QColor(255, 255, 255, 150))
-        font = QFont()
-        font.setPixelSize(9)
-        font.setWeight(QFont.Weight.Bold)
-        painter.setFont(font)
-        painter.setPen(Qt.GlobalColor.white)
-        painter.drawText(QRect(0, 10, 24, ICON_SIZE), Qt.AlignmentFlag.AlignCenter, "PDF")
-        painter.end()
-        return icon
+    def _detail(entry: DocumentEntry, metrics: QFontMetrics, width: int) -> str:
+        """Mostrar solo campos completos. El tooltip conserva todos los detalles."""
+        if entry.message or entry.metadata_error:
+            return metrics.elidedText(entry.message or entry.metadata_error,
+                                      Qt.TextElideMode.ElideRight, width)
+        parts = entry.subtitle_parts()
+        if len(parts) >= 3:
+            parts[2] = parts[2].removesuffix(" vertical").removesuffix(" horizontal")
+        # Aislar cada campo mantiene unidos «6.8 KB» y «A4» en interfaces RTL.
+        parts = [f"\u2068{part}\u2069" for part in parts]
+        while parts:
+            text = "  ·  ".join(parts)
+            if metrics.horizontalAdvance(text) <= width:
+                return text
+            parts.pop()
+        return ""
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem,
               index: QModelIndex) -> None:
@@ -450,6 +435,8 @@ class DocumentDelegate(QStyledItemDelegate):
         row = option.rect
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        match = index.row() == self._match_row
+        ratio = painter.device().devicePixelRatioF()
         alignment = QStyle.visualAlignment(
             option.direction, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
@@ -461,18 +448,20 @@ class DocumentDelegate(QStyledItemDelegate):
         painter.setLayoutDirection(option.direction)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        if selected or hovered:
-            painter.setBrush(QColor(p.accent_soft if selected else p.surface_alt))
-            painter.drawRoundedRect(row.adjusted(0, 1, 0, -1), Radius.SM, Radius.SM)
-        if selected:
-            painter.setBrush(QColor(p.accent))
-            painter.drawRoundedRect(visual(QRect(row.x(), row.center().y() - 10, 3, 22)), 1.5, 1.5)
+        if selected or hovered or match:
+            neutral = QColor(255, 255, 255, 16) if p.dark else QColor(0, 0, 0, 10)
+            painter.setBrush(QColor(p.accent_soft) if selected else neutral)
+            if match:
+                painter.setPen(QColor(p.border_strong))
+            painter.drawRoundedRect(row.adjusted(1, 1, -1, -1), Radius.MD, Radius.MD)
 
         box = visual(QRect(row.left() + PAD_X, row.top(), self._PAPER.width(), row.height()))
         preview = self._thumbnail(entry, row)
         if preview is None:
-            icon = self._pdf_icon(painter.device().devicePixelRatioF(), p.dark)
-            paper = QRect(0, 0, 24, 30)
+            failed = bool(entry.metadata_error)
+            icon = icons.pixmap("alert" if failed else "file",
+                                p.danger if failed else p.text_faint, 24, ratio, 1.6)
+            paper = QRect(0, 0, 24, 24)
             paper.moveCenter(box.center())
             painter.drawPixmap(paper.topLeft(), icon)
         else:
@@ -481,53 +470,56 @@ class DocumentDelegate(QStyledItemDelegate):
             paper.moveCenter(box.center())
             frame = paper.adjusted(-1, -1, 1, 1)
             shadow = QColor(p.page_shadow)
-            shadow.setAlpha(32)
+            shadow.setAlpha(20)
             painter.fillRect(frame.translated(0, 2), shadow)
             painter.fillRect(frame, QColor(p.border))
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             painter.drawPixmap(paper, preview)
-        text = row.adjusted(PAD_X + box.width() + 10, 0, -PAD_X, 0)
-        if not (selected or hovered):
-            line = QRect(text.x(), row.bottom(), text.width(), 1)
-            painter.fillRect(visual(line), QColor(p.border))
+        if selected:
+            # La marca queda en la esquina de la miniatura y conserva el ancho del nombre.
+            x = paper.left() if option.direction == Qt.RightToLeft else paper.right()
+            mark = QRect(x - 7, paper.bottom() - 10, 14, 14)
+            painter.setPen(QColor(p.surface))
+            painter.setBrush(QColor(p.accent))
+            painter.drawEllipse(mark)
+            tick = icons.pixmap("check", p.accent_text, 10, ratio, 3)
+            painter.drawPixmap(mark.x() + 2, mark.y() + 2, tick)
+        text = row.adjusted(PAD_X + box.width() + 12, 0, -PAD_X, 0)
 
         name_font = QFont(option.font)
+        name_font.setPixelSize(13)
         name_font.setWeight(QFont.Weight.DemiBold if selected else QFont.Weight.Medium)
         detail_font = QFont(option.font)
-        detail_font.setPixelSize(11)
+        detail_font.setPixelSize(12)
         names = QFontMetrics(name_font)
         details = QFontMetrics(detail_font)
-        y = row.y() + (row.height() - names.height() - details.height() - 3) // 2
+        y = row.y() + (row.height() - names.height() - details.height() - 5) // 2
         title = QRect(text.x(), y, text.width(), names.height())
+        if match:
+            lens = QRect(title.right() - 13, title.center().y() - 6, 14, 14)
+            painter.drawPixmap(visual(lens).topLeft(), icons.pixmap("search", p.text_muted, 14, ratio))
+            title.adjust(0, 0, -20, 0)
         painter.setFont(name_font)
         painter.setPen(QColor(p.text))
         painter.drawText(visual(title), alignment,
                          names.elidedText(entry.name, Qt.TextElideMode.ElideMiddle, title.width()))
 
-        detail = QRect(text.x(), title.bottom() + 4, text.width(), details.height())
+        detail = QRect(text.x(), title.bottom() + 6, text.width(), details.height())
         painter.setFont(detail_font)
-        subtitle = entry.message or entry.subtitle()
         if entry.status is not ItemStatus.PENDING or entry.metadata_error:
             colour = {"success": p.success, "danger": p.danger, "warning": p.warning,
-                      "accent": p.accent}[entry.status_kind()]
+                      "accent": p.handle}[entry.status_kind()]
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(colour))
+            painter.drawEllipse(visual(QRect(detail.x(), detail.center().y() - 2, 5, 5)))
+            detail.setLeft(detail.left() + 10)
             painter.setPen(QColor(colour))
             label = details.elidedText(entry.status_text(), Qt.TextElideMode.ElideRight,
                                        detail.width())
             painter.drawText(visual(detail), alignment, label)
-            detail.setLeft(detail.left() + details.horizontalAdvance(label))
-            # Separador independiente para que datos mixtos (árabe + KB, A4)
-            # no desplacen el punto al extremo opuesto del renglón.
-            if detail.width() >= 60:
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(p.text_faint))
-                painter.drawEllipse(visual(QRect(detail.x() + 6, detail.center().y(), 2, 2)))
-                detail.setLeft(detail.left() + 14)
-            else:
-                subtitle = ""
-
+            detail.setLeft(detail.left() + details.horizontalAdvance(label) + 10)
+        subtitle = self._detail(entry, details, detail.width()) if detail.width() > 0 else ""
         if subtitle:
             painter.setPen(QColor(p.text_muted))
-            painter.drawText(visual(detail), alignment,
-                             details.elidedText(subtitle, Qt.TextElideMode.ElideRight,
-                                                detail.width()))
+            painter.drawText(visual(detail), alignment, subtitle)
         painter.restore()

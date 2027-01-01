@@ -4,6 +4,6 @@ APP_NAME = "Firma Masiva PDF"
 APP_ID = "FirmaMasivaPDF"
 ORG_NAME = "FirmaMasivaPDF"
 ORG_DOMAIN = "firmamasiva.local"
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 
 __all__ = ["APP_NAME", "APP_ID", "ORG_NAME", "ORG_DOMAIN", "VERSION"]

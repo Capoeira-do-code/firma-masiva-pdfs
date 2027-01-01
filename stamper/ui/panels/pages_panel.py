@@ -7,8 +7,49 @@ from PySide6.QtWidgets import QComboBox, QHBoxLayout, QSizePolicy, QSpinBox, QWi
 
 from ...core.pages import (MAX_PAGE_NUMBER, MissingPagePolicy, PageScope,
                            PageSelection)
+from .. import theme
 from ..i18n import tr
 from ..widgets import Card, ChipGroup, Hint, LabeledButton, labelled
+
+
+class SegmentedChoice(ChipGroup):
+    """Opciones de igual ancho en una sola fila del inspector."""
+
+    def __init__(self, options, parent: QWidget) -> None:
+        super().__init__(options, parent, spacing=2, wrap_at=len(options))
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.setProperty("segments", True)
+        self.layout().setContentsMargins(2, 2, 2, 2)
+        for column in range(len(options)):
+            self.layout().setColumnStretch(column, 1)
+            self._group.button(column).setFixedHeight(28)
+        self.refresh_icon()
+
+    def refresh_icon(self) -> None:
+        p = theme.active_palette()
+        self.setStyleSheet(f"""
+            QWidget[segments="true"] {{ background: {p.surface_alt}; border-radius: 5px; }}
+            QPushButton#Chip {{
+                background: transparent; color: {p.text_muted}; border: 1px solid transparent;
+                border-radius: 4px; padding: 2px 3px; font-size: 12px;
+            }}
+            QPushButton#Chip:hover {{ background: {p.border}; color: {p.text}; }}
+            QSpinBox#PageNumber {{ font-size: 13px; }}
+            QPushButton#Chip:checked, QSpinBox#PageNumber {{
+                background: {p.surface}; color: {p.handle}; border: 1px solid {p.border};
+                border-radius: 4px; padding: 2px 3px; font-weight: 600;
+            }}
+            QPushButton#Chip:focus, QSpinBox#PageNumber:focus {{ border-color: {p.border_strong}; }}
+        """)
+
+    def set_value(self, value: object) -> None:
+        # Un ángulo intermedio del deslizador no corresponde a ningún segmento.
+        if value in self._values:
+            super().set_value(value)
+        elif button := self._group.checkedButton():
+            self._group.setExclusive(False)
+            button.setChecked(False)
+            self._group.setExclusive(True)
 
 
 class PagesPanel(Card):
@@ -38,9 +79,9 @@ class PagesPanel(Card):
         actions.addWidget(self.move_button, 1)
         self.add(self._off_page)
 
-        self._scope = ChipGroup([(PageScope.FIRST, tr("Primera")),
-                                 (PageScope.LAST, tr("Última")),
-                                 (PageScope.SPECIFIC, tr("Otra…"))], self, wrap_at=3)
+        self._scope = SegmentedChoice([(PageScope.FIRST, tr("Primera")),
+                                       (PageScope.LAST, tr("Última")),
+                                       (PageScope.SPECIFIC, tr("Otra…"))], self)
         self._scope.setObjectName("PageChoice")
         self._scope.changed.connect(self._on_scope_changed)
         for i, scope in enumerate(PageScope):
@@ -58,9 +99,8 @@ class PagesPanel(Card):
         self._number.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._number.setObjectName("PageNumber")
         # Cuando se escribe un número, ocupa el lugar de «Otra…».
+        self._number.setFixedHeight(self._scope._group.button(2).height())
         self._scope.layout().addWidget(self._number, 0, 2)
-        for column in range(3):
-            self._scope.layout().setColumnStretch(column, 1)
 
         self._policy = QComboBox(self)
         self._policy.addItem(tr("Omitir el elemento y avisar"), MissingPagePolicy.SKIP_DOCUMENT.value)

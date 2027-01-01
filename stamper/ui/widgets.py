@@ -10,18 +10,18 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from PySide6.QtCore import (QEasingCurve, QPropertyAnimation, QSize, Qt,
+from PySide6.QtCore import (QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt,
                             QTimer, Signal)
-from PySide6.QtGui import QColor, QMouseEvent, QPainter
+from PySide6.QtGui import QColor, QLinearGradient, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractSpinBox, QButtonGroup, QDoubleSpinBox, QFrame, QGraphicsOpacityEffect,
-                               QGridLayout, QHBoxLayout, QLabel,
+                               QGridLayout, QHBoxLayout, QLabel, QListWidget,
                                QPushButton, QSizePolicy, QSlider, QVBoxLayout,
                                QWidget)
 
 from .i18n import tr
 from ..core.units import Unit
 from . import icons, theme
-from .theme import Radius, Space
+from .theme import Space
 
 
 # ---------------------------------------------------------------------------
@@ -132,6 +132,23 @@ class Card(QFrame):
         return self._collapsed
 
 
+class RowListWidget(QListWidget):
+    """Lista con filas personalizadas que se ajustan al ancho disponible."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        # La propia fila ya reserva el espacio interior en su layout.
+        self.setProperty("rows", True)
+        self.setMouseTracking(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+
+    def updateGeometries(self) -> None:  # noqa: N802
+        super().updateGeometries()
+        # setItemWidget puede conservar el ancho previo al ajuste de la barra.
+        self.updateEditorGeometries()
+
+
 class FileNameLabel(QLabel):
     """Una ruta larga no debe ensanchar el inspector ni tapar la extensión."""
 
@@ -205,6 +222,58 @@ class Hint(QLabel):
         self.setWordWrap(True)
 
 
+class IconTile(QWidget):
+    """Identidad de cada herramienta en la portada y en su cabecera."""
+
+    def __init__(self, symbol: str, size: int = 44) -> None:
+        super().__init__()
+        self._symbol = symbol
+        self.setFixedSize(size, size)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = theme.active_palette()
+        top, bottom = theme.tool_colours(self._symbol)
+        edge = self.width()
+        radius = edge * .3
+        gradient = QLinearGradient(0, 0, edge * .45, edge)
+        gradient.setColorAt(0, QColor(top))
+        gradient.setColorAt(1, QColor(bottom))
+        box = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(QColor(0, 0, 0, 20), 1))
+            painter.setBrush(gradient)
+            painter.drawRoundedRect(box, radius, radius)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(255, 255, 255, 48), 1))
+            painter.drawRoundedRect(box.adjusted(1, 1, -1, -1), radius - 1, radius - 1)
+            size = round(edge * .57)
+            icon = icons.pixmap(self._symbol, p.accent_text, size, self.devicePixelRatioF(), 1.8)
+            inset = (edge - size) // 2
+            painter.drawPixmap(inset, inset, icon)
+
+
+class DialogHeader(QWidget):
+    """Cabecera común de las herramientas auxiliares."""
+
+    def __init__(self, symbol: str, title: str, subtitle: str = "") -> None:
+        super().__init__()
+        self.row = QHBoxLayout(self)
+        self.row.setContentsMargins(0, 0, 0, 0)
+        self.row.setSpacing(Space.MD)
+        self.row.addWidget(IconTile(symbol))
+        labels = QVBoxLayout()
+        labels.setSpacing(Space.XS)
+        self.title = QLabel(title)
+        self.title.setObjectName("HeroTitle")
+        self.title.setWordWrap(True)
+        labels.addWidget(self.title)
+        if subtitle:
+            labels.addWidget(Hint(subtitle))
+        self.row.addLayout(labels, 1)
+
+
 class FieldLabel(QLabel):
     def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
@@ -245,12 +314,12 @@ class Badge(QLabel):
                 QColor.NameFormat.HexArgb)),
             "danger": (p.danger, theme.with_alpha(p.danger, 0.16).name(
                 QColor.NameFormat.HexArgb)),
-            "accent": (p.accent, p.accent_soft),
+            "accent": (p.handle, p.accent_soft),
         }
         fore, back = colours[self._kind]
         self.setStyleSheet(
-            f"color: {fore}; background: {back}; border-radius: {Radius.PILL}px;"
-            f" padding: 2px 9px; font-size: 10px; font-weight: 600;")
+            f"color: {fore}; background: {back}; border-radius: 7px;"
+            " padding: 3px 8px; font-size: 11px; font-weight: 600;")
 
 
 # ---------------------------------------------------------------------------
@@ -307,18 +376,24 @@ class LabeledButton(QPushButton):
         self._icon_name = name
         self._icon_size = icon_size
         self._primary = primary
+        self._danger = danger
         self.setObjectName("Primary" if primary else ("Danger" if danger else ""))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setIconSize(QSize(icon_size + 5, icon_size))
         self.refresh_icon()
 
+    def set_icon_name(self, name: str) -> None:
+        self._icon_name = name
+        self.refresh_icon()
+
     def refresh_icon(self) -> None:
         p = theme.active_palette()
-        colour = p.accent_text if self._primary else p.text_muted
+        colour = p.accent_text if self._primary else (p.danger if self._danger else p.text_muted)
         ratio = self.devicePixelRatioF() or 1.0
         if self._icon_name:
             self.setIcon(icons.icon(self._icon_name, colour, self._icon_size, ratio,
-                                    spacing=5, rtl=self.isRightToLeft()))
+                                    spacing=5, rtl=self.isRightToLeft(),
+                                    disabled_colour=p.text_faint))
 
 
 class ChipGroup(QWidget):

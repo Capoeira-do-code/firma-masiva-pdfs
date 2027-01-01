@@ -58,25 +58,25 @@ class Palette:
 
 LIGHT = Palette(
     name="light", dark=False,
-    window="#FAF9F6", surface="#FFFFFF", surface_alt="#F4F5F6",
-    elevated="#FFFFFF", border="#E1E2E4", border_strong="#B7BBC3",
-    text="#171A21", text_muted="#515762", text_faint="#68707C",
-    accent="#1346D6", accent_hover="#0F37AE", accent_pressed="#0D2C88",
+    window="#F4F6FA", surface="#FFFFFF", surface_alt="#F2F4F8",
+    elevated="#FFFFFF", border="#E1E5ED", border_strong="#B8C0D0",
+    text="#151C2D", text_muted="#535F76", text_faint="#68748B",
+    accent="#204FE6", accent_hover="#1641CC", accent_pressed="#122D99",
     accent_text="#FFFFFF", accent_soft="#EAF0FF",
     success="#147344", warning="#A64A08", danger="#CE3025",
-    canvas="#E5E5E3", page_shadow="#292B32",
+    canvas="#E1E5EC", page_shadow="#292B32",
     guide="#F0308A", handle="#123FC6", selection="#1548E0",
 )
 
 DARK = Palette(
     name="dark", dark=True,
-    window="#15171C", surface="#1D2026", surface_alt="#262A31",
-    elevated="#272B34", border="#353940", border_strong="#565F70",
-    text="#F6F5F2", text_muted="#C4C8D1", text_faint="#A4AAB7",
-    accent="#285CED", accent_hover="#194CDB", accent_pressed="#153FB9",
-    accent_text="#FFFFFF", accent_soft="#243454",
+    window="#12151D", surface="#1C202B", surface_alt="#262B38",
+    elevated="#252A38", border="#313846", border_strong="#58647A",
+    text="#F6F8FF", text_muted="#B5C0D6", text_faint="#98A5BE",
+    accent="#305EF5", accent_hover="#254FDC", accent_pressed="#1A40C2",
+    accent_text="#FFFFFF", accent_soft="#23365F",
     success="#4ADE80", warning="#FBBF24", danger="#FF8279",
-    canvas="#101115", page_shadow="#000000",
+    canvas="#0F1219", page_shadow="#000000",
     guide="#FF52A0", handle="#91B1FF", selection="#6791FF",
 )
 
@@ -95,7 +95,7 @@ class Space:
 
 class Radius:
     SM = 4
-    MD = 6
+    MD = 5
     LG = 9
     PILL = 999
 
@@ -106,11 +106,13 @@ def system_prefers_dark() -> bool:
     app = QApplication.instance()
     if app is None:
         return False
-    try:
-        return app.styleHints().colorScheme() == Qt.ColorScheme.Dark
-    except AttributeError:      # Qt anterior a 6.5
-        window = app.palette().color(QPalette.ColorRole.Window)
-        return window.lightness() < 128
+    scheme = app.styleHints().colorScheme()
+    if scheme != Qt.ColorScheme.Unknown:
+        return scheme == Qt.ColorScheme.Dark
+    # Algunos entornos solo dan la paleta. La de la aplicación puede haber
+    # sido reemplazada por un tema manual, así que consultamos la del estilo.
+    native = app.style().standardPalette()
+    return native.color(QPalette.ColorRole.Window).lightness() < 128
 
 
 def resolve_palette(theme: str) -> Palette:
@@ -182,6 +184,15 @@ def with_alpha(value: str, alpha: float) -> QColor:
     return color
 
 
+def tool_colours(symbol: str) -> tuple[str, str]:
+    return {
+        "template": ("#9C7AFE", "#6642DA"),
+        "clock": ("#26BDB2", "#008780"),
+        "alert": ("#FF9954", "#DA5022"),
+        "list": ("#6990BC", "#405582"),
+    }.get(symbol, ("#5087FF", "#1645D9"))
+
+
 # ---------------------------------------------------------------------------
 # Hoja de estilos
 # ---------------------------------------------------------------------------
@@ -219,6 +230,7 @@ def build_stylesheet(p: Palette) -> str:
     down = _indicator_url(p, "chevron-down")
     check_url = _indicator_url(p, "check")
     check_image = f"image: url({check_url});" if check_url else ""
+    selection_edge = "#405888" if p.dark else "#C7D7FC"
     return f"""
 /* ---------- base ---------- */
 QMenuBar {{ background: {p.window}; color: {p.text}; font-size: 13px; padding: 3px 4px; }}
@@ -243,7 +255,7 @@ QToolTip {{
 QFrame#Card {{
     background: {p.surface};
     border: 1px solid {p.border};
-    border-radius: {Radius.LG}px;
+    border-radius: 14px;
 }}
 QFrame#InsertPanel {{ border-bottom: 1px solid {p.border}; }}
 QFrame#InsertPanel QPushButton {{ padding: 9px 5px; font-size: 12px; }}
@@ -256,33 +268,14 @@ QFrame#Inspector QFrame#Card {{
     border-bottom: 1px solid {p.border};
 }}
 QFrame#Inspector QFrame#Card[selection="true"] {{ border: none; }}
-QFrame#ModeSwitch {{
-    border-radius: 9px;
-    background: {p.surface_alt};
-    border: 1px solid {p.border};
-}}
-QFrame#ModeSwitch QPushButton {{
-    color: {p.text_muted}; background: transparent;
-    border-radius: 6px; border: 1px solid transparent;
-    padding: 7px 4px; font-size: 13px;
-}}
-QFrame#ModeSwitch QPushButton:hover {{ color: {p.text}; }}
-QFrame#ModeSwitch QPushButton:checked {{
-    color: {p.handle}; font-weight: 600; background: {p.surface};
-    border-color: {p.border};
-}}
-QFrame#ModeSwitch QPushButton:focus {{ border-color: {p.handle}; }}
+QFrame#Inspector QLabel#SectionTitle {{ font-size: 17px; font-weight: 600; }}
+QFrame#Inspector QLabel#FieldLabel {{ font-size: 12px; font-weight: 500; }}
 QPushButton#InsertVariable {{ padding: 3px 22px 3px 8px; }}
-QPushButton#InsertVariable::menu-indicator {{ subcontrol-position: right center; right: 6px; }}
+QPushButton#InsertVariable::menu-indicator {{
+    image: url("{down}"); width: 12px; height: 12px;
+    subcontrol-position: right center; right: 6px;
+}}
 QWidget#PageActions QPushButton {{ padding: 8px 3px; }}
-QWidget#PageChoice QSpinBox#PageNumber {{
-    color: {p.handle}; font-size: 13px; font-weight: 600;
-    background: {p.accent_soft}; padding: 5px 3px;
-    border-radius: 6px; border: 1px solid {p.handle};
-}}
-QWidget#PageChoice QPushButton#Chip {{
-    font-size: 12px; padding: 7px 4px; border-radius: 6px;
-}}
 QFrame#Header {{
     background: {p.surface};
     border: none;
@@ -297,16 +290,30 @@ QFrame#Separator {{
     background: {p.border};
     border: none;
 }}
-QFrame#CanvasToolbar, QFrame#StatusStrip {{
-    background: {p.canvas};
-    border: none;
+QFrame#StatusStrip {{ background: {p.canvas}; border: none; }}
+QFrame#CanvasToolbar {{
+    background: {p.surface}; border: none; border-bottom: 1px solid {p.border};
 }}
-QFrame#PageTools {{
-    background: {p.surface};
-    border: 1px solid {p.border}; border-radius: 8px;
-}}
+QFrame#PageTools {{ background: transparent; border: none; }}
 QFrame#PageTools QLabel#Hint {{ color: {p.text}; font-weight: 500; }}
-QFrame#Sidebar {{ background: {p.window}; }}
+QFrame#PageTools QPushButton#IconButton {{ padding: 3px; }}
+QFrame#PageTools QPushButton#ZoomMenu, QFrame#PageTools QPushButton#Preview {{
+    padding: 4px 5px; background: transparent; border: 1px solid transparent;
+    font-weight: 500; font-size: 12px;
+}}
+QFrame#PageTools QPushButton#ZoomMenu {{ padding-right: 17px; }}
+QFrame#PageTools QPushButton#ZoomMenu::menu-indicator {{
+    image: url("{down}"); width: 12px; height: 12px; subcontrol-position: right center; right: 2px;
+}}
+QFrame#PageTools QPushButton#ZoomMenu:hover, QFrame#PageTools QPushButton#Preview:hover {{
+    background: {p.surface_alt};
+}}
+QFrame#PageTools QPushButton#Preview:checked {{
+    background: {p.accent_soft}; color: {p.handle};
+}}
+QFrame#PageTools QPushButton#ZoomMenu:focus, QFrame#PageTools QPushButton#Preview:focus {{
+    border-color: {p.handle};
+}}
 QFrame#Sidebar QPushButton {{ padding-left: 7px; padding-right: 7px; }}
 QFrame#Inspector QFrame#Card[output="true"] {{
     border-top: 1px solid {p.border}; border-bottom: none;
@@ -350,20 +357,23 @@ QPushButton {{
     font-size: 12px;
     font-weight: 500;
 }}
+QDialog QPushButton {{
+    padding: 8px 14px; font-size: 13px; font-weight: 500; border-radius: 6px;
+}}
 QPushButton:hover {{ background: {p.surface_alt}; border-color: {p.border_strong}; }}
-QPushButton:pressed {{ background: {p.border}; }}
+QPushButton:pressed {{ background: {p.border}; border-color: {p.border_strong}; }}
 QPushButton:disabled {{ color: {p.text_faint}; background: {p.surface_alt}; border-color: {p.border}; }}
 
 QPushButton#Primary {{
-    background: {p.accent};
-    color: {p.accent_text};
+    background: {p.accent}; color: {p.accent_text};
     border: 1px solid {p.accent};
+    border-radius: 6px;
     font-weight: 600;
-    padding: 10px 20px;
+    padding: 9px 18px;
     font-size: 13px;
 }}
 QPushButton#Primary:hover {{ background: {p.accent_hover}; border-color: {p.accent_hover}; }}
-QPushButton#Primary:pressed {{ background: {p.accent_pressed}; }}
+QPushButton#Primary:pressed {{ background: {p.accent_pressed}; border-color: {p.accent_pressed}; }}
 QPushButton#Primary:disabled {{
     background: {p.surface_alt}; color: {p.text_faint}; border-color: {p.border};
 }}
@@ -378,8 +388,10 @@ QPushButton#Ghost:hover {{ background: {p.surface_alt}; color: {p.text}; }}
 QPushButton#Ghost:pressed {{ background: {p.border}; }}
 QPushButton#Ghost:checked {{ background: {p.accent_soft}; color: {p.handle}; }}
 
-QPushButton#Danger {{ color: {p.danger}; }}
-QPushButton#Danger:hover {{ background: {p.danger}; color: #FFFFFF; border-color: {p.danger}; }}
+QPushButton#Danger {{ color: {p.danger}; background: transparent; border-color: transparent; }}
+QPushButton#Danger:hover {{ background: {with_alpha(p.danger, .10).name(QColor.HexArgb)}; }}
+QPushButton#Danger:pressed {{ background: {with_alpha(p.danger, .17).name(QColor.HexArgb)}; }}
+QPushButton#Danger:disabled {{ color: {p.text_faint}; }}
 
 QPushButton#IconButton {{
     background: transparent;
@@ -425,6 +437,15 @@ QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabl
     color: {p.text_faint};
 }}
 QLineEdit[invalid="true"], QPlainTextEdit[invalid="true"] {{ border-color: {p.danger}; }}
+QDialog QLineEdit, QDialog QComboBox {{
+    border-radius: 6px; font-size: 13px; padding: 7px 10px;
+}}
+QLineEdit#Search {{
+    background: {p.surface_alt}; padding: 7px 9px; border: 1px solid transparent;
+    border-radius: 7px; font-size: 13px;
+}}
+QLineEdit#Search:hover {{ border-color: {p.border_strong}; }}
+QLineEdit#Search:focus {{ background: {p.surface}; border-color: {p.selection}; }}
 
 QSpinBox::up-button, QDoubleSpinBox::up-button,
 QSpinBox::down-button, QDoubleSpinBox::down-button {{
@@ -453,6 +474,7 @@ QComboBox QAbstractItemView {{
     selection-background-color: {p.accent_soft};
     selection-color: {p.text};
 }}
+QComboBox QAbstractItemView::item {{ min-height: 24px; padding: 4px 8px; }}
 
 /* ---------- casillas ---------- */
 QCheckBox, QRadioButton {{ font-size: 12px; spacing: 8px; color: {p.text}; }}
@@ -506,6 +528,13 @@ QListView::item:hover, QListWidget::item:hover {{ background: {p.surface_alt}; }
 QListView::item:selected, QListWidget::item:selected {{
     background: {p.accent_soft};
     color: {p.text};
+}}
+QListWidget[rows="true"]::item {{
+    margin: 0; padding: 0; border: 1px solid transparent; border-radius: 10px;
+}}
+QListWidget[rows="true"]::item:hover {{ background: {p.surface_alt}; }}
+QListWidget[rows="true"]::item:selected {{
+    background: {p.accent_soft}; border-color: {selection_edge};
 }}
 /* Casillas de las filas de la lista de elementos: mismo aspecto que el resto. */
 QListView::indicator, QListWidget::indicator {{
@@ -612,12 +641,28 @@ QGraphicsView#PageView {{
     background: {p.canvas};
     border: none;
 }}
-QLabel#HeroTitle {{ font-size: 23px; font-weight: 700; }}
+QLabel#HeroTitle {{ font-size: 24px; font-weight: 700; letter-spacing: -0.5px; }}
+QDialog#LanguagePicker {{ background: {p.surface}; }}
+QDialog#LanguagePicker QLabel#PickerTitle {{ font-size: 20px; font-weight: 600; }}
+QDialog#LanguagePicker QLineEdit#Search {{ border-radius: 5px; }}
+QDialog#TutorialDialog QListWidget {{ font-size: 13px; }}
+QDialog#TutorialDialog QListWidget::item {{
+    padding: 11px 6px; margin: 2px 0; border-radius: 8px;
+}}
+QDialog#TutorialDialog QListWidget::item:selected {{
+    background: {p.accent_soft}; color: {p.handle}; font-weight: 600;
+}}
+QDialog#TutorialDialog QLabel#StepNumber {{
+    color: {p.handle}; background: {p.accent_soft}; border-radius: 13px;
+    font-weight: 600; font-size: 13px;
+}}
+QDialog#TutorialDialog QLabel#Instruction {{ font-size: 14px; }}
 QLabel#Step {{
     color: {p.handle}; font-size: 12px; font-weight: 600;
 }}
 QLabel#Count {{
-    color: {p.text_muted}; font-size: 13px;
+    color: {p.handle}; font-size: 11px; font-weight: 600;
+    background: {p.accent_soft}; padding: 3px 8px; border-radius: 7px;
 }}
 QPushButton#Tutorial, QComboBox#Language, QPushButton#ImportLink {{
     background: transparent;
@@ -635,61 +680,87 @@ QFrame#Header[home="true"] {{
 }}
 QFrame#Header QLabel#Title {{ font-size: 16px; letter-spacing: -0.3px; }}
 QFrame#Header QPushButton#Tutorial {{ font-size: 13px; }}
-QFrame#Footer QPushButton {{ padding: 10px 16px; }}
-QFrame#Footer QPushButton#Primary {{ padding: 12px 20px; }}
+QFrame#Footer QLabel#Step {{ color: {p.text}; font-size: 13px; font-weight: 600; }}
+QFrame#Footer QPushButton {{ padding: 8px 14px; font-size: 13px; }}
+QFrame#Footer QPushButton#PositionMode {{ border-radius: 6px; }}
+QFrame#Footer QPushButton#Primary {{ padding: 8px 22px; font-size: 14px; }}
 QFrame#Start QLabel#Intro {{
     font-size: 15px; color: {p.text_muted}; padding-top: 6px;
 }}
 QFrame#Start QPushButton {{
-    font-size: 14px; padding: 8px 18px; border-radius: 7px;
+    font-size: 14px; padding: 8px 18px; border-radius: 6px;
 }}
 QFrame#Start QCheckBox {{ color: {p.text_muted}; font-size: 13px; }}
+QFrame#StartLinks {{
+    background: {p.surface}; border-radius: 12px; border: 1px solid {p.border};
+}}
 QFrame#Start QPushButton#StartLink {{
     padding: 0; background: transparent; border: 1px solid transparent;
 }}
-QPushButton#StartLink QLabel {{ font-size: 14px; font-weight: 500; }}
-QFrame#Start QPushButton#StartLink:hover {{
-    background: {p.surface_alt};
-}}
+QPushButton#StartLink QLabel {{ font-size: 14px; font-weight: 600; color: {p.text}; }}
+QFrame#Start QPushButton#StartLink:hover {{ background: {p.surface_alt}; }}
+QFrame#Start QPushButton#StartLink:pressed {{ background: {p.border}; }}
 QFrame#Library QFrame#Card {{
     border: none; background: transparent;
 }}
 QFrame#Library QLabel#SectionTitle {{ font-size: 23px; }}
 QFrame#Library QPushButton {{ font-size: 14px; }}
 QFrame#Start QPushButton#ImportLink {{
-    padding: 8px 4px; font-size: 13px; color: {p.handle};
+    padding: 7px 10px; font-size: 13px; color: {p.handle};
+    border-radius: 5px; background: transparent;
 }}
+QFrame#Start QPushButton#ImportLink:hover {{ background: {p.surface_alt}; }}
+QFrame#Start QPushButton#ImportLink:pressed {{ background: {p.border}; }}
 QPushButton:focus, QComboBox:focus, QFrame#Start QPushButton#StartLink:focus,
 QComboBox#Language:focus, QPushButton#Tutorial:focus, QPushButton#ImportLink:focus {{
     border: 1px solid {p.handle};
 }}
+QPushButton#Primary:focus {{ border-color: {p.accent_pressed}; }}
 QWidget#DropZone {{
     background: {p.surface};
     border: 1px dashed {p.border_strong};
     border-radius: {Radius.LG}px;
 }}
-QWidget#DropZone:hover, QWidget#DropZone[active="true"] {{
+QWidget#DropZone:hover {{ background: {p.surface_alt}; }}
+QWidget#DropZone[active="true"] {{
     border-color: {p.accent};
     background: {p.accent_soft};
 }}
-QFrame#WorkArea {{ background: {p.surface}; }}
+QDialog#UnsavedDialog {{ background: {p.surface}; }}
+QDialog#UnsavedDialog QLabel#Prompt {{ color: {p.text_muted}; font-size: 14px; }}
+QDialog#UnsavedDialog QLabel#SectionTitle {{ font-size: 13px; font-weight: 600; }}
+QDialog#UnsavedDialog QLabel#Danger {{ font-size: 13px; }}
+QDialog#UnsavedDialog QFrame#ActiveTemplate {{
+    background: {p.surface_alt}; border-radius: 6px;
+}}
+QDialog#UnsavedDialog QLineEdit {{ font-size: 14px; padding: 8px 11px; }}
+QDialog#UnsavedDialog QLineEdit:focus {{ border-color: {p.handle}; }}
+QDialog#UnsavedDialog QLineEdit[invalid="true"] {{ border-color: {p.danger}; }}
+QFrame#DecisionBar {{ background: {p.window}; border-top: 1px solid {p.border}; }}
+QFrame#DecisionBar QPushButton {{ font-size: 14px; border-radius: 5px; }}
+QFrame#DecisionBar QPushButton#Danger:focus {{ border-color: {p.danger}; }}
+QDialog#InkDialog {{ background: {p.surface}; }}
 QFrame#WorkArea {{
-    border: 1px solid {p.border}; border-radius: 8px;
+    background: {p.surface}; border-right: 1px solid {p.border};
 }}
 QLabel#InkPreview {{
     background: white; border: 1px solid {p.border}; border-radius: 6px;
 }}
 QDialog#InkDialog QLabel#SectionTitle {{ font-weight: 600; font-size: 15px; }}
-QDialog#InkDialog QLineEdit {{ background: {p.surface}; padding: 9px; font-size: 13px; }}
+QDialog#InkDialog QLineEdit {{ background: {p.surface_alt}; padding: 9px; font-size: 13px; }}
+QDialog#InkDialog QPushButton#InkSource {{
+    background: transparent; padding: 6px 9px;
+    border: 1px solid transparent; font-size: 13px;
+}}
+QDialog#InkDialog QPushButton#InkSource:hover {{ background: {p.surface_alt}; }}
+QDialog#InkDialog QPushButton#InkSource[active="true"] {{
+    background: {p.accent_soft}; color: {p.handle};
+}}
+QDialog#InkDialog QPushButton#InkSource:focus {{ border-color: {p.handle}; }}
 QDialog#InkDialog QPushButton:checked {{ background: {p.accent_soft}; color: {p.handle}; }}
 QFrame#ProgressBackdrop {{
     background: rgba(10, 14, 24, 145);
     border: none;
-}}
-QFrame#ProgressCard {{
-    background: {p.elevated};
-    border: 2px solid {p.border_strong};
-    border-radius: {Radius.LG}px;
 }}
 QFrame#Toast {{
     background: {p.elevated};

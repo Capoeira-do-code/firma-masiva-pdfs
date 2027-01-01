@@ -10,7 +10,7 @@ case "${1:-}" in
 esac
 python_bin="${PYTHON:-python3}"
 if [[ -x .venv/bin/python && -z "${PYTHON:-}" ]]; then python_bin=.venv/bin/python; fi
-if ! "$python_bin" -c 'import PySide6, pymupdf, PIL, certifi, PyInstaller, pytest'; then
+if ! "$python_bin" -c 'import PySide6, pymupdf, PIL, certifi, segno, nacl.secret, PyInstaller, pytest'; then
     "$python_bin" -m pip install -r requirements-dev.txt
 fi
 export QT_QPA_PLATFORM=offscreen

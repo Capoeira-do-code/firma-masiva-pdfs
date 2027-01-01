@@ -440,8 +440,21 @@ sigue viendo su trabajo detrás.
 Las confirmaciones usan un aviso breve que se va solo, en lugar de un diálogo
 que obliga a hacer clic en Aceptar.
 
+En macOS con Qt 6.9 o posterior, `ui/window_chrome.py` integra la barra
+de título en la cabecera y conserva los botones nativos. En los demás
+entornos se mantiene el marco del sistema.
+
 El menú **Tutorial** y el atajo **F1** abren una guía con ocho temas que
-puede permanecer visible durante la edición. Al cambiar el idioma se reconstruyen
+puede permanecer visible durante la edición. Las capturas en español se
+guardan en `stamper/ui/assets/tutorial/`. Para los demás idiomas,
+`ui/tutorial_capture.py` las genera en un proceso independiente al abrir la guía
+y las deja en la caché por versión, idioma y tema. Para actualizar las capturas
+incluidas tras cambiar los controles, ejecuta
+`python build/capture_tutorial.py light` y `python build/capture_tutorial.py dark`
+desde la raíz del proyecto. El script utiliza un perfil temporal y datos
+de ejemplo para reproducir los pasos en la propia interfaz.
+
+Al cambiar el idioma se reconstruyen
 los controles y se conserva la instancia de `AppController`, incluida la pila
 de deshacer. `ui/i18n.py` lee los textos base de `ui/translations.py` y carga
 bajo demanda el JSON de `ui/locales/` correspondiente al idioma activo. Si

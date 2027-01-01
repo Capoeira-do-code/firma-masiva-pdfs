@@ -12,6 +12,7 @@ resolver el sello por identificador si existe o volver a crearlo desde la ruta.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import unicodedata
 import uuid
@@ -37,7 +38,10 @@ def slugify(name: str) -> str:
     decomposed = unicodedata.normalize("NFKD", lowered)
     ascii_only = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
     slug = _SLUG_RE.sub("-", ascii_only).strip("-")
-    return slug or f"plantilla-{uuid.uuid4().hex[:6]}"
+    if slug:
+        return slug
+    # Un nombre sin caracteres latinos también debe tener una ruta predecible.
+    return "plantilla-" + hashlib.sha256(decomposed.encode("utf-8")).hexdigest()[:16]
 
 
 @dataclass(slots=True)
@@ -81,15 +85,19 @@ class TemplateManager:
     def names(self) -> list[str]:
         return [entry.name for entry in self.list()]
 
-    def get(self, name: str) -> Template | None:
+    def _resolve(self, name: str) -> tuple[Template | None, Path]:
+        """Las plantillas antiguas pueden tener un nombre de archivo aleatorio."""
         lowered = (name or "").strip().lower()
         for entry in self.list():
             if entry.name.lower() == lowered:
-                return entry.template
-        return None
+                return entry.template, entry.path
+        return None, self.folder / f"{slugify(name)}.json"
+
+    def get(self, name: str) -> Template | None:
+        return self._resolve(name)[0]
 
     def path_for(self, name: str) -> Path:
-        return self.folder / f"{slugify(name)}.json"
+        return self._resolve(name)[1]
 
     def exists(self, name: str) -> bool:
         return self.get(name) is not None
@@ -112,13 +120,14 @@ class TemplateManager:
             stored.name = name.strip() or stored.name
         stored.name = stored.name.strip() or "Sin título"
         now = datetime.now().isoformat(timespec="seconds")
-        existing = self.get(stored.name)
+        existing, target = self._resolve(stored.name)
+        if existing:
+            stored.name = existing.name
         stored.created_at = (existing.created_at if existing and existing.created_at
                              else stored.created_at or now)
         stored.updated_at = now
 
         paths.ensure(self.folder)
-        target = self.path_for(stored.name)
         if write_json(target, stored.to_dict()):
             return TemplateEntry(stored, target)
         return None

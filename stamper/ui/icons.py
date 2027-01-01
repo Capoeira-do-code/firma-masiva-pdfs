@@ -20,6 +20,7 @@ MACOS_APP_ICON_INSET_RATIO = (1024 - 824) / (2 * 1024)
 # Trazados con caja 0 0 24 24, estilo lineal de 2 px: legibles a 16 px y
 # coherentes entre si.
 PATHS: dict[str, str] = {
+    "phone": '<rect x="5.5" y="2" width="13" height="20" rx="3"/><path d="M10 18.5h4"/>',
     "crop": '<path d="M6 3v13a2 2 0 0 0 2 2h13M3 6h13a2 2 0 0 1 2 2v13"/>',
     "signature": ('<path d="M2 17C7 15 16 2 11 3S1 23 10 16L15 11'
                   'c-2 6 0 6 3 3q1-1 2 0t2 0M3 21l17-2"/>'),
@@ -31,6 +32,8 @@ PATHS: dict[str, str] = {
     "globe": ('<circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/>'
               '<path d="M2.5 12h19"/>'),
     "plus": '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+    "paper-dots": '<path d="M5 5h.2M12 5h.2M19 5h.2M5 12h.2M12 12h.2M19 12h.2M5 19h.2M12 19h.2M19 19h.2" stroke-width="3"/>',
+    "paper-lines": '<path d="M4 5h16M4 12h16M4 19h16"/>',
     "minus": '<line x1="5" y1="12" x2="19" y2="12"/>',
     "close": '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
     "check": '<polyline points="20 6 9 17 4 12"/>',
@@ -198,7 +201,7 @@ def pixmap(name: str, colour: str, size: int = 18,
 @lru_cache(maxsize=512)
 def icon(name: str, colour: str, size: int = 18,
          device_ratio: float = 1.0, stroke_width: float = 2.0,
-         *, spacing: int = 0, rtl: bool = False) -> QIcon:
+         *, spacing: int = 0, rtl: bool = False, disabled_colour: str = "") -> QIcon:
     """``QIcon`` de un icono, cacheado por nombre, color y tamaño."""
     result = QIcon()
     base = pixmap(name, colour, size, device_ratio, stroke_width)
@@ -217,8 +220,12 @@ def icon(name: str, colour: str, size: int = 18,
     faded.setDevicePixelRatio(base.devicePixelRatio())
     faded.fill(Qt.GlobalColor.transparent)
     painter = QPainter(faded)
-    painter.setOpacity(0.4)
+    painter.setOpacity(1 if disabled_colour else 0.4)
     painter.drawPixmap(0, 0, base)
+    if disabled_colour:
+        from PySide6.QtGui import QColor
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+        painter.fillRect(faded.rect(), QColor(disabled_colour))
     painter.end()
     result.addPixmap(faded, QIcon.Mode.Disabled, QIcon.State.Off)
     return result

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,6 +19,7 @@ from conftest import make_pdf  # noqa: E402
 from stamper.core.pages import MissingPagePolicy, PageScope  # noqa: E402
 from stamper.services import paths  # noqa: E402
 from stamper.services.settings_store import SettingsStore  # noqa: E402
+from stamper.ui import window_chrome  # noqa: E402
 from stamper.ui.controller import AppController  # noqa: E402
 from stamper.ui.i18n import set_language  # noqa: E402
 from stamper.ui.main_window import MainWindow  # noqa: E402
@@ -53,10 +55,28 @@ def action(window, label):
     raise AssertionError(label)
 
 
+def test_integrated_title_keeps_native_window_buttons(window, monkeypatch):
+    if not hasattr(Qt.WindowType, "NoTitleBarBackgroundHint"):
+        pytest.skip("La integración requiere Qt 6.9")
+    monkeypatch.setattr(window_chrome, "QApplication", SimpleNamespace(platformName=lambda: "cocoa"))
+    assert window_chrome.configure_title(window, "Firma")
+    assert window.accessibleName() == "Firma"
+    flags = window.windowFlags()
+    assert flags & Qt.WindowType.ExpandedClientAreaHint
+    assert flags & Qt.WindowType.NoTitleBarBackgroundHint
+    assert flags & Qt.WindowType.WindowCloseButtonHint
+    assert flags & Qt.WindowType.WindowMinimizeButtonHint
+    assert flags & Qt.WindowType.WindowMaximizeButtonHint
+    assert not flags & Qt.WindowType.FramelessWindowHint
+
+
 def test_menus_and_platform_roles_are_localized_without_duplicate_shortcuts(window):
     assert [a.text() for a in window.menuBar().actions()] == [
         "Archivo", "Edición", "Selección", "Insertar", "Ver", "Ayuda"]
-    assert action(window, "Configuración").menuRole() == QAction.MenuRole.PreferencesRole
+    settings = action(window, "Configuración")
+    assert settings in window.menuBar().actions()[0].menu().actions()
+    assert settings.menuRole() == QAction.MenuRole.PreferencesRole
+    assert settings.shortcut() == QKeySequence("Ctrl+,")
     assert action(window, "Salir").menuRole() == QAction.MenuRole.QuitRole
     assert action(window, "Añadir PDFs").shortcut() == QKeySequence(QKeySequence.StandardKey.Open)
     assert action(window, "Dibujar firma").isEnabled()

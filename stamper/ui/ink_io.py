@@ -117,7 +117,8 @@ class InkBackgroundTask(PreviewTask):
             self.signals.failed.emit(self._token, message)
 
 
-def save_ink(library: StampLibrary, image: QImage, name: str) -> Stamp:
+def save_ink(library: StampLibrary, image: QImage, name: str, *,
+             ink: dict | None = None, source: Stamp | None = None) -> Stamp:
     """Guarda el recorte del lienzo con su alfa, sin metadatos de la referencia."""
     if image.isNull() or not image.hasAlphaChannel():
         raise ImageLoadError()
@@ -129,17 +130,12 @@ def save_ink(library: StampLibrary, image: QImage, name: str) -> Stamp:
     name = name.strip() or tr("Firma o sello")
     signature = Signature(Path(f"{name}.png"), "", None, pixels.width, pixels.height,
                           to_png_bytes(pixels), b"")
-    # import_signatures revierte tanto el índice como el PNG si falla el disco.
-    # También reutiliza un dibujo idéntico ya guardado en la biblioteca.
+    # Un archivo dañado no debe sustituir el resultado recién dibujado.
     destination = library.folder / signature.filename
     if destination.exists() and (destination.stat().st_size != len(signature.png)
                                  or destination.read_bytes() != signature.png):
         raise OSError(signature.filename)
-    library.import_signatures([(name, signature)])
-    for stamp in library:
-        if stamp.filename == signature.filename and destination.is_file():
-            return stamp
-    raise OSError(signature.filename)
+    return library.add_drawing(name, signature, ink=ink, source=source)
 
 
 class _SaveSignals(QObject):
@@ -150,16 +146,20 @@ class _SaveSignals(QObject):
 class InkSaveTask(QRunnable):
     """El diálogo conserva los trazos hasta recibir la confirmación de escritura."""
 
-    def __init__(self, library: StampLibrary, image: QImage, name: str) -> None:
+    def __init__(self, library: StampLibrary, image: QImage, name: str, *,
+                 ink: dict | None = None, source: Stamp | None = None) -> None:
         super().__init__()
         self.signals = _SaveSignals()
         self._library = library
         self._image = QImage(image)
         self._name = name
+        self._ink = ink
+        self._source = source
 
     def run(self) -> None:
         try:
-            stamp = save_ink(self._library, self._image, self._name)
+            stamp = save_ink(self._library, self._image, self._name,
+                             ink=self._ink, source=self._source)
         except StamperError as exc:
             self.signals.failed.emit(error_text(exc))
         except Exception:  # noqa: BLE001 - El diálogo debe conservar los trazos y permitir reintentar.

@@ -12,7 +12,9 @@ obliga a repetir los ajustes.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import uuid
 from dataclasses import dataclass, field, replace
@@ -32,6 +34,7 @@ if TYPE_CHECKING:
     from .signature_import import Signature
 
 LIBRARY_VERSION = 1
+_MAX_INK_BYTES = 32 * 1024 * 1024
 
 
 @dataclass(slots=True)
@@ -50,6 +53,11 @@ class Stamp:
     pixel_height: int = 0
     created_at: str = ""
     used_at: str = ""
+    ink_id: str = ""                    # dibujo local, independiente del PNG
+
+    @property
+    def editable(self) -> bool:
+        return bool(re.fullmatch(r"[a-f0-9]{12}", self.ink_id))
 
     @property
     def aspect(self) -> float:
@@ -99,6 +107,7 @@ class Stamp:
             "pixel_height": int(self.pixel_height),
             "created_at": self.created_at,
             "used_at": self.used_at,
+            **({"ink_id": self.ink_id} if self.editable else {}),
         }
 
     @classmethod
@@ -117,6 +126,7 @@ class Stamp:
             pixel_height=int(data.get("pixel_height", 0)),
             created_at=str(data.get("created_at", "")),
             used_at=str(data.get("used_at", "")),
+            ink_id=str(data.get("ink_id", "")),
         )
 
 
@@ -141,6 +151,8 @@ class StampLibrary:
             # Se descartan las entradas cuyo archivo ha desaparecido: mostrar un
             # sello que no se puede dibujar solo genera confusión.
             if stamp.filename and (self.folder / stamp.filename).is_file():
+                if stamp.editable and not self._ink_path(stamp).is_file():
+                    stamp.ink_id = ""
                 self._stamps.append(stamp)
 
     def save(self) -> bool:
@@ -225,34 +237,82 @@ class StampLibrary:
 
     def import_signatures(self, selected: list[tuple[str, Signature]]) -> list[str]:
         """Copia solo las imágenes marcadas y guarda el índice una única vez."""
+        return [s.id for s in self._store_signatures(selected)]
+
+    def _ink_path(self, stamp: Stamp) -> Path:
+        if not stamp.editable:
+            raise ValueError("Identificador de tinta no válido")
+        return self.folder / f"{stamp.ink_id}.ink.json"
+
+    def load_ink(self, stamp_id: str) -> dict | None:
+        """Cargar solo al editar. El PNG sigue disponible si falla el dibujo."""
+        stamp = self.get(stamp_id)
+        if not stamp or not stamp.editable:
+            return None
+        path = self._ink_path(stamp)
+        try:
+            if path.stat().st_size > _MAX_INK_BYTES:
+                return None
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def add_drawing(self, name: str, image: Signature, *, ink: dict | None = None,
+                    source: Stamp | None = None) -> Stamp:
+        """Una edición crea otra entrada, incluso si el PNG no ha cambiado."""
+        if source is None and (self.folder / image.filename).is_file():
+            for existing in self._stamps:
+                if (existing.filename == image.filename and
+                        existing.editable == (ink is not None) and
+                        self.load_ink(existing.id) == ink):
+                    return existing
+        return self._store_signatures([(name, image)], drawing=True, ink=ink, source=source)[0]
+
+    def _store_signatures(self, selected: list[tuple[str, Signature]], *,
+                          drawing: bool = False, ink: dict | None = None,
+                          source: Stamp | None = None) -> list[Stamp]:
         self.folder.mkdir(parents=True, exist_ok=True)
         existing = {s.filename for s in self._stamps}
         start = len(self._stamps)
         created: list[Path] = []
         try:
             for name, image in selected:
-                if image.filename in existing:
+                if not drawing and image.filename in existing:
                     continue
                 dest = self.folder / image.filename
                 if not dest.exists():
                     with dest.open("xb") as handle:
                         created.append(dest)
                         handle.write(image.png)
-                self._stamps.append(Stamp(
+                stamp = Stamp(
                     id=uuid.uuid4().hex[:12], name=self.unique_name(name),
                     filename=image.filename, original_name=image.source.name,
                     pixel_width=image.width, pixel_height=image.height,
                     created_at=datetime.now().isoformat(timespec="seconds"),
-                ))
+                )
+                if source is not None:
+                    stamp.width_pt = source.width_pt
+                    stamp.opacity = source.opacity
+                    stamp.white_removal = source.white_removal.copy()
+                if ink is not None:
+                    stamp.ink_id = stamp.id
+                    drawing_path = self._ink_path(stamp)
+                    if drawing_path.exists() or not write_json(drawing_path, ink):
+                        raise OSError(drawing_path.name)
+                    created.append(drawing_path)
+                    if drawing_path.stat().st_size > _MAX_INK_BYTES:
+                        raise OSError(drawing_path.name)
+                self._stamps.append(stamp)
                 existing.add(image.filename)
             if len(self._stamps) > start and not self.save():
                 raise OSError("biblioteca.json")
-        except OSError:
+        except (OSError, ValueError, TypeError):
             del self._stamps[start:]
             for dest in created:
                 dest.unlink(missing_ok=True)
             raise
-        return [s.id for s in self._stamps[start:]]
+        return self._stamps[start:]
 
     def add_bytes(self, data: bytes, *, name: str = "Sello pegado",
                   suffix: str = ".png") -> Stamp:
@@ -293,7 +353,9 @@ class StampLibrary:
         copy.name = self.unique_name(f"{original.name} copia")
         copy.created_at = datetime.now().isoformat(timespec="seconds")
         self._stamps.insert(self._stamps.index(original) + 1, copy)
-        self.save()
+        if not self.save():
+            self._stamps.remove(copy)
+            return None
         return copy
 
     def remove(self, stamp_id: str) -> bool:
@@ -301,14 +363,21 @@ class StampLibrary:
         stamp = self.get(stamp_id)
         if stamp is None:
             return False
-        self._stamps.remove(stamp)
-        still_used = any(s.filename == stamp.filename for s in self._stamps)
-        if not still_used:
+        position = self._stamps.index(stamp)
+        self._stamps.pop(position)
+        if not self.save():
+            self._stamps.insert(position, stamp)
+            return False
+        unused = []
+        if not any(s.filename == stamp.filename for s in self._stamps):
+            unused.append(self.folder / stamp.filename)
+        if stamp.editable and not any(s.ink_id == stamp.ink_id for s in self._stamps):
+            unused.append(self._ink_path(stamp))
+        for path in unused:
             try:
-                (self.folder / stamp.filename).unlink(missing_ok=True)
+                path.unlink(missing_ok=True)
             except OSError:
                 pass            # el índice ya está limpio; el archivo sobra
-        self.save()
         return True
 
     def update(self, stamp: Stamp) -> None:

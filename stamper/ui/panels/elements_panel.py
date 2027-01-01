@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Sequence
 
 from PySide6.QtCore import QEvent, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QCursor, QFontMetrics, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QListWidget, QListWidgetItem,
                                QStyle, QStyledItemDelegate, QToolTip, QWidget)
 
@@ -18,7 +18,19 @@ from ..widgets import Card, IconButton
 ID_ROLE = Qt.ItemDataRole.UserRole + 1
 PAGE_ROLE = ID_ROLE + 1
 TYPE_ROLE = ID_ROLE + 2
-ROW_HEIGHT = 62
+ROW_HEIGHT = 54
+THUMB = QSize(58, 36)
+INK_SIZE = THUMB - QSize(10, 8)
+TEXT_START = 102
+
+
+class _LayerList(QListWidget):
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        super().mouseMoveEvent(event)
+        # Qt repinta al cambiar de fila, pero también hay acciones dentro de ella.
+        index = self.indexAt(event.position().toPoint())
+        if index.isValid():
+            self.viewport().update(self.visualRect(index))
 
 
 class _LayerDelegate(QStyledItemDelegate):
@@ -42,9 +54,15 @@ class _LayerDelegate(QStyledItemDelegate):
 
     def _actions(self, option):
         width = option.rect.width()
-        return (self._rect(option, 2, 15, 30, 32),
-                self._rect(option, width - 61, 16, 29, 30),
-                self._rect(option, width - 32, 16, 29, 30))
+        y = (option.rect.height() - 30) // 2
+        return (self._rect(option, 2, y, 30, 30),
+                self._rect(option, width - 62, y, 29, 30),
+                self._rect(option, width - 33, y, 29, 30))
+
+    def updateEditorGeometry(self, editor, option, index) -> None:  # noqa: N802
+        # Mantener la miniatura a la vista mientras se renombra una capa.
+        editor.setGeometry(self._rect(option, TEXT_START - 2, 10,
+                                      max(1, option.rect.width() - TEXT_START - 3), 34))
 
     def paint(self, painter, option, index) -> None:
         p = theme.active_palette()
@@ -60,32 +78,35 @@ class _LayerDelegate(QStyledItemDelegate):
         painter.setPen(Qt.PenStyle.NoPen)
         if selected or hover:
             painter.setBrush(QColor(p.accent_soft if selected else p.surface_alt))
-            painter.drawRoundedRect(row.adjusted(0, 2, -1, -2), 8, 8)
-        tick = check.adjusted(7, 8, -7, -8)
+            painter.drawRoundedRect(row.adjusted(0, 1, -1, -1), 5, 5)
+        tick = check.adjusted(8, 8, -8, -8)
         painter.setBrush(QColor(p.accent if active else p.surface))
         painter.setPen(QPen(QColor(p.accent if active else p.border_strong), 1))
-        painter.drawRoundedRect(tick, 4, 4)
+        painter.drawRoundedRect(tick, 3, 3)
         if active:
             painter.drawPixmap(tick.adjusted(1, 1, -1, -1),
-                               icons.pixmap("check", p.accent_text, 14, ratio, 2.5))
+                               icons.pixmap("check", p.accent_text, 12, ratio, 2.5))
 
-        thumb = self._rect(option, 36, 10, 78, 42)
+        thumb = self._rect(option, 33, (row.height() - THUMB.height()) // 2,
+                           THUMB.width(), THUMB.height())
         painter.setPen(QPen(QColor(p.border), 1))
         painter.setBrush(Qt.GlobalColor.white)
-        painter.drawRoundedRect(thumb, 5, 5)
+        painter.drawRoundedRect(thumb, 4, 4)
         image = self.thumbnails.get(index.data(ID_ROLE))
         if image is None:
             image = icons.pixmap(index.data(TYPE_ROLE), "#555C6A", 18, ratio)
             size = QSize(18, 18)
         else:
-            size = image.size().scaled(thumb.width() - 10, thumb.height() - 8,
-                                       Qt.AspectRatioMode.KeepAspectRatio)
+            size = image.size().scaled(INK_SIZE, Qt.AspectRatioMode.KeepAspectRatio)
         target = QRect(0, 0, size.width(), size.height())
         target.moveCenter(thumb.center())
         painter.drawPixmap(target, image)
+        if option.state & QStyle.StateFlag.State_Editing:
+            painter.restore()
+            return
 
         flags = Qt.AlignmentFlag.AlignLeading | Qt.AlignmentFlag.AlignVCenter
-        available = max(1, row.width() - 190)
+        available = max(1, row.width() - TEXT_START - 65)
         name = " ".join((index.data() or "").splitlines())
         font = painter.font()
         font.setPixelSize(13)
@@ -93,17 +114,25 @@ class _LayerDelegate(QStyledItemDelegate):
         font.setStrikeOut(not active)
         painter.setFont(font)
         painter.setPen(QColor(p.text if active else p.text_faint))
-        painter.drawText(self._rect(option, 126, 10, available, 21), flags,
+        painter.drawText(self._rect(option, TEXT_START, 8, available, 19), flags,
                          QFontMetrics(font).elidedText(name, Qt.TextElideMode.ElideRight, available))
         font.setPixelSize(12)
         font.setWeight(font.Weight.Normal)
         font.setStrikeOut(False)
         painter.setFont(font)
         painter.setPen(QColor(p.text_muted))
-        painter.drawText(self._rect(option, 126, 31, available, 20), flags,
+        painter.drawText(self._rect(option, TEXT_START, 27, available, 18), flags,
                          QFontMetrics(font).elidedText(index.data(PAGE_ROLE), Qt.TextElideMode.ElideRight, available))
-        for rect, icon, colour in ((copy, "copy", p.text_muted), (delete, "trash", p.danger)):
-            painter.drawPixmap(rect.adjusted(6, 6, -6, -7), icons.pixmap(icon, colour, 17, ratio))
+        cursor = option.widget.viewport().mapFromGlobal(QCursor.pos()) if hover else None
+        for rect, icon in ((copy, "copy"), (delete, "trash")):
+            colour = p.text_muted if selected or hover else p.text_faint
+            if cursor is not None and rect.contains(cursor):
+                colour = p.danger if icon == "trash" else p.text
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(theme.with_alpha(colour, .1))
+                painter.drawRoundedRect(rect.adjusted(2, 2, -2, -3), 4, 4)
+            painter.drawPixmap(rect.adjusted(6, 6, -6, -7),
+                               icons.pixmap(icon, colour, 17, ratio, 1.8))
         painter.restore()
 
     def helpEvent(self, event, view, option, index):                 # noqa: N802
@@ -150,14 +179,14 @@ class ElementsPanel(Card):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(tr("En el PDF"), parent, padding=0)
-        self.layout().setContentsMargins(14, 8, 14, 8)
+        self.layout().setContentsMargins(16, 12, 16, 10)
         self.setProperty("selection", True)
         self._loading = False
         self._page_count = 0
         self._policy = MissingPagePolicy.SKIP_DOCUMENT
         self._pages = {}
 
-        self.list = QListWidget(self)
+        self.list = _LayerList(self)
         self.list.setAccessibleName(tr("En el PDF"))
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
@@ -176,8 +205,9 @@ class ElementsPanel(Card):
         self.list.model().rowsMoved.connect(lambda *_: self._emit_order())
         self.add(self.list)
 
-        self._up = IconButton("arrow-up", tr("Subir una capa"), self, button_size=26, size=14)
-        self._down = IconButton("arrow-down", tr("Bajar una capa"), self, button_size=26, size=14)
+        self._up = IconButton("arrow-up", tr("Subir una capa"), self, button_size=28, size=16)
+        self._down = IconButton("arrow-down", tr("Bajar una capa"), self, button_size=28, size=16)
+        self.header.setSpacing(2)
         self._up.clicked.connect(lambda: self._move(-1))
         self._down.clicked.connect(lambda: self._move(1))
         for button in (self._up, self._down):
@@ -187,7 +217,7 @@ class ElementsPanel(Card):
     def set_thumbnail(self, element_id: str, pixmap: QPixmap | None) -> None:
         if pixmap is not None and not pixmap.isNull():
             self._delegate.thumbnails[element_id] = pixmap.scaled(
-                180, 90, Qt.AspectRatioMode.KeepAspectRatio,
+                INK_SIZE * self.devicePixelRatioF(), Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation)
         else:
             self._delegate.thumbnails.pop(element_id, None)

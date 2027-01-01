@@ -17,8 +17,8 @@ cincuenta pasos intermedios.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QColorDialog, QComboBox, QHBoxLayout,
                                QMenu, QPlainTextEdit, QPushButton,
                                QVBoxLayout, QWidget)
@@ -31,9 +31,9 @@ from ...core.units import Unit
 from ...core.variables import VARIABLES
 from .. import theme
 from .quick_placement import QuickPlacement
-from .pages_panel import PagesPanel
-from ..theme import Radius, Space
-from ..widgets import (Card, ChipGroup, FieldLabel, Hint, IconButton,
+from .pages_panel import PagesPanel, SegmentedChoice
+from ..theme import Space
+from ..widgets import (Card, FieldLabel, Hint, IconButton,
                        LabeledButton, MeasureField, SliderField, labelled, pair)
 
 
@@ -45,29 +45,39 @@ class ColourButton(QPushButton):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._colour = (0.0, 0.0, 0.0)
-        self.setFixedHeight(28)
+        self.setFixedHeight(30)
+        self.setIconSize(QSize(18, 16))
+        self.setStyleSheet("padding: 2px 6px;")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAccessibleName(tr("Color del texto"))
         self.setToolTip(tr("Color del texto"))
         self.clicked.connect(self._choose)
-        self._refresh()
+        self.refresh_icon()
 
     def colour(self) -> tuple[float, float, float]:
         return self._colour
 
     def set_colour(self, colour: tuple[float, float, float]) -> None:
+        if self._colour == colour:
+            return
         self._colour = tuple(float(c) for c in colour)      # type: ignore[assignment]
-        self._refresh()
+        self.refresh_icon()
 
-    def _refresh(self) -> None:
-        p = theme.active_palette()
+    def refresh_icon(self) -> None:
+        # La muestra conserva el color de la tinta también en modo oscuro.
         qc = QColor.fromRgbF(*self._colour)
-        self.setText(tr("Color del texto"))
-        self.setToolTip(qc.name().upper())
-        self.setStyleSheet(
-            f"QPushButton {{ background: {qc.name()}; "
-            f"color: {'#FFFFFF' if qc.lightness() < 140 else '#101014'}; "
-            f"border: 1px solid {p.border_strong}; border-radius: {Radius.SM}px; "
-            f"font-size: 11px; font-weight: 600; padding: 4px 4px; }}")
+        self.setText(qc.name().upper())
+        self.setAccessibleDescription(self.text())
+        ratio = self.devicePixelRatioF()
+        sample = QPixmap(self.iconSize() * ratio)
+        sample.setDevicePixelRatio(ratio)
+        sample.fill(Qt.GlobalColor.transparent)
+        with QPainter(sample) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setBrush(qc)
+            painter.setPen(QPen(QColor(theme.active_palette().border_strong), 1))
+            painter.drawRoundedRect(QRectF(1.5, 1.5, 13, 13), 3, 3)
+        self.setIcon(QIcon(sample))
 
     def _choose(self) -> None:
         chosen = QColorDialog.getColor(QColor.fromRgbF(*self._colour), self,
@@ -148,6 +158,8 @@ class InspectorPanel(QWidget):
 
         self._text_edit = QPlainTextEdit(text_page)
         self._text_edit.setPlaceholderText(tr("Firmado el {date}"))
+        self._text_edit.setAccessibleName(tr("Texto o fecha"))
+        self._text_edit.setStyleSheet("font-size: 13px;")
         self._text_edit.setFixedHeight(58)
         self._text_edit.setToolTip(
             tr("Texto que se estampará. Admite variables como {date} o {filename}."))
@@ -159,13 +171,15 @@ class InspectorPanel(QWidget):
         text_layout.addWidget(self._variables_hint)
 
         font_row = QHBoxLayout()
-        font_row.setSpacing(Space.XS)
+        font_row.setSpacing(Space.SM)
         self._family = QComboBox(text_page)
+        self._family.setFixedHeight(34)
         for family in FontFamily:
             self._family.addItem(family.label, family.value)
         self._family.currentIndexChanged.connect(lambda _: self._emit_font())
         self._font_size = MeasureField(text_page, unit=Unit.PT, minimum_pt=4.0,
                                        maximum_pt=400.0)
+        self._font_size.setFixedHeight(34)
         self._font_size.setToolTip(tr("Tamaño de la letra en puntos"))
         self._font_size.value_changed_pt.connect(lambda _: self._emit_font())
         font_row.addWidget(self._family, 2)
@@ -173,20 +187,22 @@ class InspectorPanel(QWidget):
         text_layout.addLayout(font_row)
 
         style_row = QHBoxLayout()
-        style_row.setSpacing(Space.XS)
+        style_row.setSpacing(6)
         self._bold = QPushButton("B", text_page)
         self._bold.setCheckable(True)
         self._bold.setToolTip(tr("Negrita"))
-        self._bold.setFixedSize(30, 28)
+        self._bold.setAccessibleName(tr("Negrita"))
+        self._bold.setFixedSize(32, 30)
         self._bold.setObjectName("Chip")
-        self._bold.setStyleSheet("font-weight: 800; padding: 1px; font-size: 13px;")
+        self._bold.setStyleSheet("font-weight: 700; padding: 1px; font-size: 14px;")
         self._bold.toggled.connect(lambda _: self._emit_font())
         self._italic = QPushButton("I", text_page)
         self._italic.setCheckable(True)
         self._italic.setToolTip(tr("Cursiva"))
-        self._italic.setFixedSize(30, 28)
+        self._italic.setAccessibleName(tr("Cursiva"))
+        self._italic.setFixedSize(32, 30)
         self._italic.setObjectName("Chip")
-        self._italic.setStyleSheet("font-style: italic; padding: 1px; font-size: 13px;")
+        self._italic.setStyleSheet("font-style: italic; padding: 1px; font-size: 14px;")
         self._italic.toggled.connect(lambda _: self._emit_font())
         self._colour = ColourButton(text_page)
         self._colour.colour_changed.connect(
@@ -197,7 +213,7 @@ class InspectorPanel(QWidget):
 
         self.insert_variable = LabeledButton("plus", tr("Insertar"), text_page)
         self.insert_variable.setObjectName("InsertVariable")
-        self.insert_variable.setFixedHeight(28)
+        self.insert_variable.setFixedHeight(30)
         menu = QMenu(self.insert_variable)
         for spec in VARIABLES[:4]:
             label = tr("{0} (ejemplo: {1})", tr(spec.description), spec.example)
@@ -212,10 +228,10 @@ class InspectorPanel(QWidget):
         return card
 
     def _build_geometry_card(self) -> Card:
-        card = Card(tr("Ajustes avanzados"), padding=16, spacing=12)
+        card = Card(tr("Ajustes avanzados"), padding=16, spacing=10)
         card.add(FieldLabel(tr("Posición")))
 
-        self._position_mode = ChipGroup(
+        self._position_mode = SegmentedChoice(
             [(PositionMode.RELATIVE, tr("Relativa")), (PositionMode.ANCHOR, tr("Ancla"))],
             card)
         self._position_mode.changed.connect(self._on_position_mode_changed)
@@ -283,7 +299,7 @@ class InspectorPanel(QWidget):
 
         # --- tamaño ---------------------------------------------------
         self._size_title = card.add(FieldLabel(tr("Tamaño")))
-        self._size_mode = ChipGroup(
+        self._size_mode = SegmentedChoice(
             [(SizeMode.ABSOLUTE, tr("Fijo (mm)")),
              (SizeMode.RELATIVE, tr("Proporcional"))], card)
         self._size_mode.changed.connect(self._on_size_mode_changed)
@@ -320,17 +336,10 @@ class InspectorPanel(QWidget):
         self._rotation.slider.sliderReleased.connect(self._emit_placement)
         card.add(self._rotation)
 
-        quick_row = QHBoxLayout()
-        quick_row.setSpacing(Space.XS)
-        for angle in (0, 90, 180, 270):
-            button = QPushButton(f"{angle}°", card)
-            button.setObjectName("Chip")
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.clicked.connect(
-                lambda _checked=False, value=angle: self._set_rotation(value))
-            quick_row.addWidget(button)
-        quick_row.addStretch(1)
-        card.add_layout(quick_row)
+        self._angles = SegmentedChoice([(angle, f"{angle}°") for angle in (0, 90, 180, 270)], card)
+        self._angles.changed.connect(self._set_rotation)
+        self._rotation.changed.connect(self._angles.set_value)
+        card.add(self._angles)
 
         self._opacity = SliderField(tr("Opacidad"), 5, 100, 100, card, suffix=" %",
                                     tooltip=tr("Transparencia del sello"))
@@ -441,6 +450,7 @@ class InspectorPanel(QWidget):
             self._size_hint.setVisible(bool(self._size_hint.text()))
 
             self._rotation.set_value(int(round(placement.rotation)))
+            self._angles.set_value(self._rotation.value())
             self._opacity.set_value(int(round(placement.opacity * 100)))
         finally:
             self._loading = False

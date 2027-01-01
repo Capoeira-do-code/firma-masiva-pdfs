@@ -62,6 +62,10 @@ def create_application(argv: list[str] | None = None) -> QApplication:
 
 def run(argv: list[str] | None = None, *, smoke_test: bool = False) -> int:
     """Punto de entrada: monta todo y entra en el bucle de eventos."""
+    args = (sys.argv if argv is None else argv)[1:]
+    if args[:1] == ["--capture-tutorial"]:
+        from .ui.tutorial_capture import run_worker
+        return run_worker(args[1:])
     app = create_application(argv)
     configure_windows_taskbar()
     app_paths.ensure(app_paths.config_dir())
@@ -72,22 +76,26 @@ def run(argv: list[str] | None = None, *, smoke_test: bool = False) -> int:
 
     window = MainWindow(controller)
 
-    # Si el usuario ha elegido "seguir el sistema", se reacciona al cambio de
-    # modo claro/oscuro sin reiniciar la aplicación.
-    def on_scheme_changed(_scheme) -> None:
-        if controller.settings.theme == Theme.SYSTEM:
-            window._apply_theme(Theme.SYSTEM)
-
-    try:
-        app.styleHints().colorSchemeChanged.connect(on_scheme_changed)
-    except AttributeError:
-        pass        # Qt anterior a 6.5: se queda con el tema del arranque
+    # Esperar a que Qt haya actualizado también la paleta nativa del estilo.
+    app.styleHints().colorSchemeChanged.connect(
+        window._system_theme_changed, Qt.ConnectionType.QueuedConnection)
 
     window.show()
     if smoke_test:
         from PySide6.QtCore import QTimer
+        from PySide6.QtGui import QPixmap
+        from .ui.mobile_dialog import mobile_assets
+        from .ui.tutorial import TOPICS, capture_path
+        if not all(data for data, _mime in mobile_assets().values()):
+            raise RuntimeError("Faltan recursos para firmar con el móvil")
         if window.cover.image.isNull():
             raise RuntimeError("Falta la imagen de portada")
+        for mode in (Theme.LIGHT, Theme.DARK):
+            for topic, (_, steps) in enumerate(TOPICS):
+                for step in range(len(steps)):
+                    image = capture_path(topic, step, mode)
+                    if QPixmap(str(image)).isNull():
+                        raise RuntimeError(f"Falta una captura del tutorial: {image}")
         QTimer.singleShot(100, window.close)
 
     # Los PDFs pasados por la línea de órdenes se añaden a la lista, lo que

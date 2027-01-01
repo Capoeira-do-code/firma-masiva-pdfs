@@ -1,8 +1,8 @@
 """Ventana principal: una sola ventana para todo el trabajo.
 
 Reparto de la pantalla, de izquierda a derecha: la cola de documentos, el visor
-donde se coloca el sello y la columna de ajustes. Abajo, las dos acciones que
-importan: probar con un documento y procesar el lote.
+donde se coloca el sello y la columna de ajustes. La barra inferior permite
+elegir el modo de colocación y exportar el lote.
 
 Esta clase no manipula PDFs. Traduce gestos de la interfaz en llamadas al
 ``AppController`` y refleja en los widgets lo que el controlador informa.
@@ -37,6 +37,7 @@ from .i18n import LANGUAGES, set_language, tr
 from .language_dialog import LanguageCombo
 from .menus import MainMenuBar
 from .tutorial import TutorialDialog, TOPICS
+from .unsaved_dialog import UnsavedDialog
 from .signature_dialog import SignatureImportDialog
 from .ink_dialog import InkDialog
 from .canvas_items import ElementItem
@@ -45,6 +46,7 @@ from .controller import AppController
 from .dialogs import (ErrorsDialog, HistoryDialog, LogDialog, SettingsDialog,
                       TemplateManagerDialog, WhiteRemovalDialog)
 from .documents_model import DocumentEntry
+from .editor_controls import ExportArea, StepIndicator, ViewerBar, ZoomMenu
 from .panels.documents_panel import DocumentsPanel
 from .panels.elements_panel import ElementsPanel
 from .panels.inspector_panel import InspectorPanel
@@ -55,6 +57,7 @@ from .panels.stamps_panel import StampsPanel
 from .panels.start_panel import Cover, StartPanel, Workspace
 from .theme import Space
 from .widgets import DropZone, FileNameLabel, IconButton, LabeledButton, PageNumber, Toast
+from .window_chrome import WindowHeader, configure_title
 from .workers import ImagePreviewTask, PreviewTask, TextPreviewTask
 
 
@@ -84,10 +87,11 @@ class MainWindow(QMainWindow):
         self._log_dialog: LogDialog | None = None
         self._history_dialog: HistoryDialog | None = None
         self._template_dialog: TemplateManagerDialog | None = None
+        self._settings_dialog: SettingsDialog | None = None
         self._pending_update = None
         self._update_install_started = False
 
-        self.setWindowTitle(APP_NAME)
+        self.integrated_title = configure_title(self, APP_NAME)
         self.setMinimumSize(1000, 620)
         available = self.screen().availableGeometry()
         self.resize(min(1440, available.width()), min(900, available.height() - 52))
@@ -152,7 +156,7 @@ class MainWindow(QMainWindow):
         self.toast = Toast(self)
 
     def _build_header(self) -> QWidget:
-        header = QFrame(self)
+        header = WindowHeader(self)
         header.setObjectName("Header")
         header.setFixedHeight(60)
         layout = QHBoxLayout(header)
@@ -257,37 +261,37 @@ class MainWindow(QMainWindow):
         layout.setSpacing(0)
 
         # --- barra de herramientas del visor --------------------------
-        self.canvas_toolbar = QFrame(container)
-        self.canvas_toolbar.setObjectName("CanvasToolbar")
+        self.canvas_toolbar = ViewerBar(container)
         top = QHBoxLayout(self.canvas_toolbar)
-        top.setContentsMargins(2, 12, 2, 0)
+        top.setContentsMargins(4, 0, 4, 0)
         toolbar = QFrame()
         toolbar.setObjectName("PageTools")
-        top.addWidget(toolbar, 0, Qt.AlignmentFlag.AlignHCenter)
+        top.addWidget(toolbar)
         bar = QHBoxLayout(toolbar)
-        bar.setContentsMargins(6, 3, 6, 3)
-        bar.setSpacing(2)
+        bar.setContentsMargins(4, 0, 4, 0)
+        bar.setSpacing(1)
 
         def divider() -> None:
             rule = QFrame()
             rule.setObjectName("Separator")
             rule.setFixedSize(1, 16)
-            bar.addSpacing(5)
+            bar.addStretch()
+            bar.addSpacing(3)
             bar.addWidget(rule)
-            bar.addSpacing(5)
+            bar.addSpacing(3)
+            bar.addStretch()
 
         self.zoom_out_button = IconButton("minus", tr("Reducir (Ctrl+-)"), toolbar)
         self.zoom_out_button.clicked.connect(lambda: self.page_view.zoom_out())
-        self.zoom_label = QLabel("100 %", toolbar)
-        self.zoom_label.setObjectName("Hint")
-        self.zoom_label.setFixedWidth(46)
-        self.zoom_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.zoom_label = ZoomMenu(toolbar)
+        self.zoom_label.zoom_requested.connect(lambda value: self.page_view.set_zoom(value))
+        self.zoom_label.fit_requested.connect(lambda mode: self.page_view.apply_fit(mode))
         self.zoom_in_button = IconButton("plus", tr("Ampliar (Ctrl++)"), toolbar)
         self.zoom_in_button.clicked.connect(lambda: self.page_view.zoom_in())
         self.fit_page_button = IconButton("fit-page", tr("Ajustar la página (Ctrl+0)"),
                                           toolbar)
         self.fit_page_button.clicked.connect(lambda: self.page_view.apply_fit("page"))
-        self.fit_width_button = IconButton("fit-width", tr("Ajustar al ancho"), toolbar)
+        self.fit_width_button = self.canvas_toolbar.fit_width
         self.fit_width_button.clicked.connect(lambda: self.page_view.apply_fit("width"))
         for widget in (self.zoom_out_button, self.zoom_label, self.zoom_in_button,
                        self.fit_page_button, self.fit_width_button):
@@ -299,6 +303,7 @@ class MainWindow(QMainWindow):
         self.prev_page_button = IconButton(back, tr("Página anterior"), toolbar)
         self.prev_page_button.clicked.connect(self._previous_page)
         self.page_label = PageNumber(toolbar)
+        self.page_label.setMaximumWidth(110)
         self.next_page_button = IconButton(forward, tr("Página siguiente"), toolbar)
         self.next_page_button.clicked.connect(self._next_page)
         bar.addWidget(self.prev_page_button)
@@ -309,11 +314,14 @@ class MainWindow(QMainWindow):
 
         self.original_button = IconButton("eye-off", tr("Ocultar los sellos para ver el original"), toolbar, checkable=True)
         self.original_button.toggled.connect(self._on_original_toggled)
-        self.final_preview_button = IconButton(
-            "compare", tr("Vista previa final: dibuja la página tal y como quedará una vez estampada"), toolbar, checkable=True)
+        self.final_preview_button = self.canvas_toolbar.preview
+        self.final_preview_button.setToolTip(
+            tr("Vista previa final: dibuja la página tal y como quedará una vez estampada"))
         self.final_preview_button.toggled.connect(self._on_final_preview_toggled)
         bar.addWidget(self.original_button)
         bar.addWidget(self.final_preview_button)
+        for button in toolbar.findChildren(IconButton):
+            button.setFixedSize(28, 30)
         layout.addWidget(self.canvas_toolbar)
 
         # --- visor o estado vacío -------------------------------------
@@ -403,55 +411,60 @@ class MainWindow(QMainWindow):
         self.pages_panel = self.inspector_panel.pages
         self.pages_panel.hide()
         self.stamps_panel = StampsPanel(holder)
-        self.output_panel = OutputPanel(holder)
-        self.output_panel.setProperty("output", True)
-        for card in (self.inspector_panel._geometry_card, self.output_panel):
-            card.expanded.connect(lambda section=card: self._reveal_section(section))
+        geometry = self.inspector_panel._geometry_card
+        geometry.expanded.connect(lambda: self._reveal_section(geometry))
         for panel in (self.insert_panel, self.stamps_panel, self.elements_panel,
                       self.inspector_panel):
             holder_layout.addWidget(panel)
         holder_layout.addStretch(1)
-        holder_layout.addWidget(self.output_panel)
-
         scroll.setWidget(holder)
-        outer.addWidget(scroll)
+        scroll.setMinimumHeight(106)
+        outer.addWidget(scroll, 1)
+
+        # El destino y el ejemplo de nombre siguen al alcance aunque se
+        # desplace la lista de capas. En ventanas bajas se desplazan por separado.
+        self.output_panel = OutputPanel(column, documents=self.controller.documents)
+        self.output_panel.setProperty("output", True)
+        self.export_area = ExportArea(self.output_panel)
+        outer.addWidget(self.export_area)
         return column
 
     def _build_footer(self) -> QWidget:
         footer = QFrame(self)
         footer.setObjectName("Footer")
-        footer.setFixedHeight(64)
+        footer.setFixedHeight(68)
         layout = QHBoxLayout(footer)
         layout.setContentsMargins(Space.LG, Space.SM, Space.LG, Space.SM)
         layout.setSpacing(Space.MD)
 
-        self.progress_marks = []
-        marks = QHBoxLayout()
-        marks.setSpacing(3)
-        for _ in range(3):
-            mark = QFrame()
-            mark.setFixedSize(14, 4)
-            self.progress_marks.append(mark)
-            marks.addWidget(mark)
-        layout.addLayout(marks)
+        self.step_indicator = StepIndicator()
+        layout.addWidget(self.step_indicator)
+        status = QVBoxLayout()
+        status.setSpacing(2)
+        status.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        layout.addLayout(status, 1)
         self.step_label = QLabel(footer)
         self.step_label.setObjectName("Step")
-        layout.addWidget(self.step_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        status.addWidget(self.step_label)
         self.status_label = QLabel("", footer)
         self.status_label.setObjectName("Hint")
         self.status_label.setWordWrap(True)
         self.status_label.setSizePolicy(QSizePolicy.Policy.Expanding,
                                        QSizePolicy.Policy.Preferred)
-        layout.addWidget(self.status_label, 1)
+        status.addWidget(self.status_label)
 
         self.placement_mode_button = LabeledButton("layers", tr("Misma posición"), footer)
         self.placement_mode_button.clicked.connect(self._toggle_placement_mode)
+        self.placement_mode_button.setObjectName("PositionMode")
+        self.placement_mode_button.setFixedHeight(40)
         layout.addWidget(self.placement_mode_button)
         self.process_button = LabeledButton("signature", tr("Firmar y exportar"), footer,
                                            primary=True)
         self.process_button.setToolTip(
             tr("Firma todos los documentos de la lista y los guarda en la carpeta de destino (Ctrl+Entrar).\nSi todavía no has elegido carpeta, se pedirá al pulsar."))
         self.process_button.clicked.connect(self._on_process)
+        self.process_button.setMinimumWidth(232)
+        self.process_button.setFixedHeight(42)
         layout.addWidget(self.process_button)
         return footer
 
@@ -514,6 +527,7 @@ class MainWindow(QMainWindow):
         c.batch_progress.connect(self._on_batch_progress)
         c.batch_finished.connect(self._on_batch_finished)
         c.batch_failed.connect(self._on_batch_failed)
+        c.update_status.connect(self._on_update_status)
         c.update_ready.connect(self._on_update_ready)
 
         c.undo_stack.undoTextChanged.connect(
@@ -594,6 +608,7 @@ class MainWindow(QMainWindow):
         s.import_requested.connect(self._import_signatures)
         s.paste_requested.connect(self._paste_stamp)
         s.paths_dropped.connect(self.controller.add_stamp_files)
+        s.edit_requested.connect(lambda stamp_id: self._draw_signature(edit_id=stamp_id))
         s.rename_requested.connect(self.controller.rename_stamp)
         s.duplicate_requested.connect(self.controller.duplicate_stamp)
         s.delete_requested.connect(self.controller.delete_stamp)
@@ -696,9 +711,16 @@ class MainWindow(QMainWindow):
         self.header.style().unpolish(self.header)
         self.header.style().polish(self.header)
         self.centralWidget().setAcceptDrops(home)
-        self.header.setFixedHeight(78 if home else 56)
         margin = 24 if home else 16
-        self.header.layout().setContentsMargins(margin, 0, margin, 0)
+        if self.integrated_title:
+            # Los tres botones de macOS permanecen a la izquierda, incluso
+            # al cambiar el idioma de la aplicación a uno de derecha a izquierda.
+            inset = margin if home and self.isRightToLeft() else 88
+            self.header.setFixedHeight(46)
+            self.header.layout().setContentsMargins(inset, 0, margin, 4)
+        else:
+            self.header.setFixedHeight(78 if home else 56)
+            self.header.layout().setContentsMargins(margin, 0, margin, 0)
         self.header_space.setVisible(home)
         self.cover.setVisible(home and not self.cover.image.isNull())
         for widget in (self.edit_tools, self.splitter, self.footer):
@@ -727,7 +749,8 @@ class MainWindow(QMainWindow):
             "sun" if theme.active_palette().dark else "moon")
 
     def _refresh_templates(self) -> None:
-        names = self.controller.templates.names()
+        entries = self.controller.templates.list()
+        names = [entry.name for entry in entries]
         blocked = self.template_combo.blockSignals(True)
         self.template_combo.clear()
         self.template_combo.addItem(tr("Sin plantilla"), "")
@@ -739,7 +762,7 @@ class MainWindow(QMainWindow):
             self.template_combo.setCurrentIndex(0)
         self.template_combo.blockSignals(blocked)
         if self._template_dialog is not None:
-            self._template_dialog.refresh(names, current)
+            self._template_dialog.refresh(entries, current)
 
     def _refresh_stamps(self) -> None:
         selected = self.controller.selected
@@ -1407,12 +1430,18 @@ class MainWindow(QMainWindow):
                 else:
                     self._show_insert()
 
-    def _draw_signature(self) -> None:
+    def _draw_signature(self, *, edit_id: str | None = None) -> None:
         c = self.controller
         entry = c.entry
         source = entry.path if entry is not None and entry.is_usable() else None
         dialog = InkDialog(c.library, c.pdf_pool, self, document=source,
-                           page_index=c.page_index)
+                           page_index=c.page_index, settings=c.settings)
+        if edit_id is not None:
+            original = c.library.get(edit_id)
+            if original is None or not dialog.restore_stamp(original):
+                dialog.deleteLater()
+                c.message.emit(tr("No se ha podido abrir la firma."), "error")
+                return
         if dialog.exec() and dialog.stamp is not None:
             stamp = dialog.stamp
             c.stamps_changed.emit()
@@ -1483,7 +1512,8 @@ class MainWindow(QMainWindow):
         return True
 
     def _open_output_folder(self) -> None:
-        folder = self.controller.output_folder_for_current()
+        folder = self.progress_panel.selected_folder() if self.progress_panel.isVisible() else None
+        folder = folder or self.controller.output_folder_for_current()
         if folder is None:
             self._show_toast(tr("Todavía no hay una carpeta de destino."), "info")
             return
@@ -1498,25 +1528,37 @@ class MainWindow(QMainWindow):
     def _on_template_selected(self, index: int) -> None:
         if index <= 0:
             return
-        self.controller.load_template(self.template_combo.itemText(index))
+        if not self.controller.load_template(self.template_combo.itemText(index)):
+            self._refresh_templates()
 
     def _open_templates(self) -> None:
-        dialog = TemplateManagerDialog(self.controller.templates.names(),
-                                      self.controller.template_name, self)
+        dialog = TemplateManagerDialog(self.controller.templates.list(),
+                                       self.controller.template_name, self,
+                                       can_save=bool(self.controller.elements))
         self._template_dialog = dialog
-        dialog.save_requested.connect(
-            lambda name: self.controller.save_template(name))
-        dialog.load_requested.connect(self.controller.load_template)
+
+        def save(name: str) -> None:
+            if self.controller.save_template(name):
+                dialog.accept()
+
+        def load(name: str) -> None:
+            if self.controller.load_template(name):
+                self._refresh_templates()
+                dialog.accept()
+
+        dialog.save_requested.connect(save)
+        dialog.load_requested.connect(load)
         dialog.delete_requested.connect(self.controller.delete_template)
         dialog.export_requested.connect(self.controller.export_template)
         dialog.import_requested.connect(self.controller.import_template)
         dialog.exec()
         self._template_dialog = None
+        dialog.deleteLater()
 
     def _open_tutorial(self, topic: int = 0) -> None:
         if self._tutorial is None:
             self._tutorial = TutorialDialog(self)
-        self._tutorial.topics.setCurrentRow(topic)
+        self._tutorial.show_topic(topic)
         self._tutorial.show()
         self._tutorial.raise_()
 
@@ -1580,6 +1622,7 @@ class MainWindow(QMainWindow):
 
     def _open_settings(self) -> None:
         dialog = SettingsDialog(self.controller.settings, self.controller.log, self)
+        self._settings_dialog = dialog
         dialog.import_signatures_requested.connect(self._import_signatures)
         dialog.theme_changed.connect(self._apply_theme)
         dialog.unit_changed.connect(self._apply_unit)
@@ -1587,33 +1630,52 @@ class MainWindow(QMainWindow):
         dialog.show_history_requested.connect(self._open_history)
         dialog.check_updates_requested.connect(
             lambda: self.controller.check_for_updates(manual=True))
+        if self._pending_update:
+            self._show_pending_update()
+        elif self.controller.update_busy:
+            dialog.set_update_status(tr("Ya se está comprobando la actualización."), "info", True)
+        else:
+            dialog.check_updates.setEnabled(self.controller.updater.supported)
         dialog.exec()
+        self._settings_dialog = None
+        dialog.deleteLater()
         self._apply_guide_settings()
         self.controller.engine.max_stamp_dpi = self.controller.settings.max_stamp_dpi
 
     def _open_log(self) -> None:
         if self._log_dialog is None:
             self._log_dialog = LogDialog(self.controller.log, self)
-        self._log_dialog.reload()
+        else:
+            self._log_dialog.reload()
         self._log_dialog.show()
         self._log_dialog.raise_()
 
     def _open_history(self) -> None:
         if self._history_dialog is None:
             self._history_dialog = HistoryDialog(self.controller.history, self)
-        self._history_dialog.reload()
+        else:
+            self._history_dialog.reload()
         self._history_dialog.show()
         self._history_dialog.raise_()
 
     def _cycle_theme(self) -> None:
-        current = self.controller.settings.theme
-        nxt = {Theme.SYSTEM: Theme.LIGHT, Theme.LIGHT: Theme.DARK,
-               Theme.DARK: Theme.SYSTEM}[current]
+        # La luna y el sol siempre cambian el aspecto visible. Al volver al
+        # aspecto del sistema recuperamos el seguimiento automático.
+        nxt = Theme.LIGHT if theme.active_palette().dark else Theme.DARK
+        if theme.resolve_palette(Theme.SYSTEM).name == nxt:
+            nxt = Theme.SYSTEM
         self._apply_theme(nxt)
         self._show_toast(tr("Tema elegido · {0}", tr(Theme.LABELS[nxt])), "info", 1500)
 
+    def _system_theme_changed(self) -> None:
+        if self.controller.settings.theme == Theme.SYSTEM and not self._closing:
+            self._refresh_theme(Theme.SYSTEM)
+
     def _apply_theme(self, value: str) -> None:
         self.controller.settings.theme = value
+        self._refresh_theme(value)
+
+    def _refresh_theme(self, value: str) -> None:
         app = QApplication.instance()
         if app is not None:
             theme.apply_theme(app, value)
@@ -1635,12 +1697,6 @@ class MainWindow(QMainWindow):
     # ==================================================================
     # Proceso del lote
     # ==================================================================
-    def _paint_steps(self, step: int) -> None:
-        p = theme.active_palette()
-        for index, mark in enumerate(self.progress_marks):
-            colour = p.handle if index < step else p.border
-            mark.setStyleSheet(f"background: {colour}; border-radius: 2px;")
-
     def _on_readiness(self, ready: bool, reason: str) -> None:
         self._sync_workspace()
         count = self.controller.documents.usable_count
@@ -1656,7 +1712,7 @@ class MainWindow(QMainWindow):
                 self.page_view.request_render()
         step = 1 if not count else (2 if not self.controller.active_elements else 3)
         self.step_label.setText(tr("Paso {0} de 3", step))
-        self._paint_steps(step)
+        self.step_indicator.set_step(step, ready and not self.controller.needs_output_folder())
         self.process_button.setEnabled(ready)
         if count > 1:
             self.process_button.setText(tr("Firmar y exportar {0} PDFs", count))
@@ -1710,6 +1766,8 @@ class MainWindow(QMainWindow):
         self._set_editing_enabled(True)
         self.progress_panel.show_result(report)
         self.progress_panel.center_in(self)
+        if self._history_dialog is not None and self._history_dialog.isVisible():
+            self._history_dialog.reload()
         if self.controller.settings.get("open_folder_when_done") and report.succeeded:
             self._open_output_folder()
 
@@ -1720,6 +1778,21 @@ class MainWindow(QMainWindow):
         self.progress_panel.hide()
         QMessageBox.warning(self, tr("No se ha podido procesar"), message)
 
+    def _on_update_status(self, text: str, kind: str, notify: bool) -> None:
+        if self._settings_dialog is not None and self._settings_dialog.isVisible():
+            self._settings_dialog.set_update_status(text, kind, self.controller.update_busy)
+        elif notify:
+            self._show_toast(text, kind)
+
+    def _show_pending_update(self) -> None:
+        text = tr("Actualización {0} lista; se instalará al cerrar.",
+                  self._pending_update.info.version)
+        if self._settings_dialog is not None:
+            self._settings_dialog.set_update_status(text, "success", False)
+            self._settings_dialog.check_updates.setEnabled(False)
+        else:
+            self._show_toast(text, "success", 6000)
+
     def _on_update_ready(self, prepared) -> None:
         """Instala al momento si no hay trabajo abierto; si lo hay, al cerrar."""
         self._pending_update = prepared
@@ -1729,9 +1802,7 @@ class MainWindow(QMainWindow):
                 "success", 5000)
             QTimer.singleShot(900, self._install_pending_update)
         else:
-            self._show_toast(
-                tr("Actualización {0} lista; se instalará al cerrar.", prepared.info.version),
-                "success", 6000)
+            self._show_pending_update()
 
     def _install_pending_update(self, *, closing: bool = False) -> bool:
         if self._pending_update is None or self._update_install_started:
@@ -1740,8 +1811,7 @@ class MainWindow(QMainWindow):
         # puede empezar a editar. En ese caso se aplaza hasta que cierre y haya
         # elegido Guardar o Descartar en el aviso correspondiente.
         if not closing and (self.controller.busy_for_update or QApplication.activeModalWidget()):
-            self._show_toast(
-                tr("Actualización {0} lista; se instalará al cerrar.", self._pending_update.info.version), "success", 6000)
+            self._show_pending_update()
             return False
         if not self.controller.install_update(self._pending_update):
             return False
@@ -1764,13 +1834,17 @@ class MainWindow(QMainWindow):
         report = self.progress_panel.report()
         if report is None:
             return
-        ErrorsDialog(report, self).exec()
+        dialog = ErrorsDialog(report, self)
+        dialog.exec()
+        dialog.deleteLater()
 
     # ==================================================================
     # Avisos y eventos de ventana
     # ==================================================================
     def _show_toast(self, text: str, kind: str = "info",
                     duration: int = 2600) -> None:
+        if self._template_dialog is not None:
+            self._template_dialog.show_message(text, kind)
         self.toast.show_message(text, kind=kind, duration=duration)
 
     def resizeEvent(self, event: QResizeEvent) -> None:        # noqa: N802
@@ -1778,52 +1852,14 @@ class MainWindow(QMainWindow):
         if self.progress_panel.isVisible():
             self.progress_panel.center_in(self)
 
-    def _save_before_close(self) -> bool:
-        """Guarda la configuración actual y devuelve si se puede cerrar."""
-        name = (self.controller.template_name.strip()
-                if self.controller.can_update_active_template else "")
-        if not name:
-            suggested = self.controller.templates.unique_name(tr("Mi plantilla"))
-            name, accepted = QInputDialog.getText(
-                self, tr("Guardar antes de salir"), tr("Nombre de la plantilla:"),
-                text=suggested)
-            if not accepted:
-                return False
-            name = name.strip()
-            if not name:
-                QMessageBox.warning(
-                    self, tr("Falta el nombre"),
-                    tr("Escribe un nombre para guardar la plantilla."))
-                return False
-        # Una plantilla ya guardada puede quedar vacía si el usuario ha
-        # eliminado todos sus elementos; ese cambio también debe conservarse.
-        return self.controller.save_template(name, allow_empty=True)
-
     def _confirm_close_with_unsaved_changes(self) -> bool:
-        """Pregunta Guardar/Descartar/Cancelar cuando hay trabajo pendiente."""
         if not self.controller.has_unsaved_changes:
             return True
-
-        dialog = QMessageBox(self)
-        dialog.setIcon(QMessageBox.Icon.Warning)
-        dialog.setWindowTitle(tr("Cambios sin guardar"))
-        dialog.setText(tr("La configuración actual tiene cambios sin guardar."))
-        dialog.setInformativeText(
-            tr("Puedes guardarla como plantilla antes de salir."))
-        dialog.setStandardButtons(
-            QMessageBox.StandardButton.Save
-            | QMessageBox.StandardButton.Discard
-            | QMessageBox.StandardButton.Cancel)
-        dialog.setDefaultButton(QMessageBox.StandardButton.Save)
-        dialog.setEscapeButton(QMessageBox.StandardButton.Cancel)
-        dialog.button(QMessageBox.StandardButton.Save).setText(tr("Guardar"))
-        dialog.button(QMessageBox.StandardButton.Discard).setText(tr("Descartar"))
-        dialog.button(QMessageBox.StandardButton.Cancel).setText(tr("Cancelar"))
-
-        answer = QMessageBox.StandardButton(dialog.exec())
-        if answer is QMessageBox.StandardButton.Save:
-            return self._save_before_close()
-        return answer is QMessageBox.StandardButton.Discard
+        dialog = UnsavedDialog(self, controller=self.controller)
+        try:
+            return dialog.exec() == UnsavedDialog.DialogCode.Accepted
+        finally:
+            dialog.deleteLater()
 
     def closeEvent(self, event: QCloseEvent) -> None:          # noqa: N802
         if not self._closing and self.controller.batch_running:
@@ -1877,6 +1913,7 @@ class MainWindow(QMainWindow):
                        self.controller.output_changed,
                        self.controller.placement_mode_changed,
                        self.controller.discovery_progress,
+                       self.controller.update_status,
                        self.controller.update_ready):
             try:
                 signal.disconnect()

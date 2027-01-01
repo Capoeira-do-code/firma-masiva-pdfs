@@ -17,7 +17,7 @@ BUILD_DIR="$ROOT/build"
 WORK_DIR="$BUILD_DIR/work/macos"
 OUT_DIR="$BUILD_DIR/out"
 APP_NAME="Firma Masiva PDF"
-VERSION="1.5.0"
+VERSION="1.6.0"
 
 UNIVERSAL=0
 MAKE_DMG=0
@@ -58,7 +58,7 @@ echo "   arquitectura de la maquina: $(uname -m)"
 
 # --- dependencias ---------------------------------------------------------
 step "Comprobando las dependencias"
-if ! "$PYTHON" -c "import PySide6, pymupdf, PIL, certifi, PyInstaller" 2>/dev/null; then
+if ! "$PYTHON" -c "import PySide6, pymupdf, PIL, certifi, segno, nacl.secret, PyInstaller" 2>/dev/null; then
     echo "   Instalando lo que falta..."
     "$PYTHON" -m pip install -r "$ROOT/requirements-dev.txt"
 fi

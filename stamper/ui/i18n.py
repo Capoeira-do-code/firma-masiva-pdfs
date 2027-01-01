@@ -3,6 +3,7 @@
 from functools import lru_cache
 import json
 import sys
+import unicodedata
 from pathlib import Path
 
 from ..core.errors import StamperError
@@ -11,6 +12,12 @@ from .translations import TRANSLATIONS
 
 _language = "es"
 _catalog: dict[str, str] = {}
+
+
+def fold(text: str) -> str:
+    """Clave de búsqueda sin distinción de mayúsculas ni tildes."""
+    return "".join(char for char in unicodedata.normalize("NFD", text.casefold())
+                   if not unicodedata.combining(char))
 
 
 @lru_cache(maxsize=3)
@@ -32,6 +39,10 @@ def set_language(code: str) -> None:
     global _language, _catalog
     _language = code if code in LANGUAGES else "es"
     _catalog = catalog(_language)
+
+
+def current_language() -> str:
+    return _language
 
 
 def tr(source: str, *values) -> str:

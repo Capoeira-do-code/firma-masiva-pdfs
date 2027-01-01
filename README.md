@@ -5,11 +5,12 @@ una vez**. Colocas la firma una sola vez sobre un documento, compruebas cómo
 queda y pulsas **Firmar y exportar**.
 
 Los PDFs se procesan **en local** y no se suben a ningún sitio. La conexión con
-GitHub se usa únicamente para las actualizaciones automáticas opcionales.
+GitHub se usa para comprobar y descargar actualizaciones. Si eliges firmar con
+el móvil, el ordenador recibe los trazos por la red local.
 
 - Windows 10/11 · macOS · Linux
 - Interfaz nativa de escritorio con PySide6 y Qt
-- 50 idiomas y variantes, con un tutorial de ocho temas (F1)
+- 55 idiomas y variantes, con un tutorial de ocho temas (F1)
 - Importación de firmas de otras aplicaciones y carpetas configurables
 - **Los originales nunca se sobrescriben**
 
@@ -57,15 +58,19 @@ GitHub se usa únicamente para las actualizaciones automáticas opcionales.
 **Documentos**
 - Añadir archivos, varios a la vez o carpetas completas (con o sin subcarpetas)
 - Arrastrar y soltar PDFs y carpetas en cualquier parte de la ventana
-- Lista con nombre, número de páginas, tamaño, tamaño de página y estado
+- Lista con miniatura, nombre, número de páginas, peso, formato y estado
   (Pendiente / Procesando / Completado / Omitido / Error)
+- Busca con la lupa o con ⌘F en la lista (Ctrl+F en Windows y Linux).
+  Recorre las coincidencias con las flechas o Intro. Pulsa Esc para cerrar
+  la búsqueda. Se conservan la selección y el orden del lote.
 - Menú contextual: abrir el PDF, mostrarlo en la carpeta, quitarlo de la lista
 - Dos modos de colocación: una misma posición para todo el lote (predeterminado)
   o una posición y página distintas por cada documento
 
 **Visor**
 - Previsualización real del PDF, no una aproximación
-- Zoom, ajustar página, ajustar ancho, rueda del ratón, gesto de pinza
+- Pulsa el porcentaje del visor para elegir un zoom exacto, ajustar la
+  página completa o ajustarla al ancho. También puedes usar la rueda o la pinza.
 - Cambio de página con indicador «Página X de Y»
 - Nítido en pantallas Retina y con escalado al 125 %, 150 % y 200 %
 
@@ -104,6 +109,8 @@ GitHub se usa únicamente para las actualizaciones automáticas opcionales.
   conservan en la exportación.
 
 **Opciones de exportación**
+- El panel se abre al pie de las herramientas. Al cambiar de documento,
+  muestra un ejemplo del nombre y la carpeta de destino de ese PDF.
 - Carpeta específica o junto al original, con subcarpeta opcional
 - Plantilla de nombre configurable: `{filename}_firmado`,
   `{filename}_SELLADO_{date}`…
@@ -122,7 +129,9 @@ GitHub se usa únicamente para las actualizaciones automáticas opcionales.
 - Cancelar se detiene **después** del documento en curso, sin dejar archivos a
   medias
 - Un documento con error no interrumpe el lote
-- Resumen final con «Abrir carpeta», «Ver errores» y «Procesar de nuevo»
+- En el resumen, haz doble clic en un PDF generado para abrirlo. **Abrir
+  carpeta** lleva al destino del archivo seleccionado. Si hay incidencias,
+  puedes revisar su detalle antes de repetir el proceso.
 
 **Extras**
 - Plantillas (presets) con todo: elementos, posición, página y salida;
@@ -186,21 +195,39 @@ Abre **Tutorial** en la barra superior o pulsa **F1**. Puedes mantener la guía
 abierta mientras practicas. Los ocho temas explican cómo añadir documentos,
 colocar o importar firmas, insertar texto o fechas, elegir la página y la posición,
 guardar una plantilla y revisar el resultado antes de exportar.
+Cada uno de los 24 pasos incluye una captura de la app en el idioma y el tema
+elegidos. La primera vez que se abre en otro idioma, se muestran las imágenes
+en español mientras se generan las nuevas con documentos de ejemplo. Se guardan
+en caché por versión, idioma y tema. Pulsa una imagen para ampliarla y **Esc**
+para volver a los pasos.
 
 Desde la portada puedes consultar **Lotes recientes**, abrir **Plantillas** o
 entrar en **Sellos y firmas**. Para preparar una firma antes de añadir los PDFs,
 selecciónala y pulsa **Usar este sello**. Pulsa **Esc** para volver a la portada
 sin elegir ninguna.
 
-Pulsa el código de idioma de la barra superior, por ejemplo **ES**, para abrir
-el buscador. Escribe el nombre en español,
-en inglés o en el propio idioma, o busca por código. Hay 50 opciones, entre
-ellas catalán, euskera, gallego, portugués de Brasil y de Portugal, y chino
-simplificado y tradicional. Para árabe, hebreo, persa y urdu, los paneles se
+Pulsa **⌘ + F** en Mac o **Ctrl + F** en Windows y Linux para buscar en los
+listados sin distinguir mayúsculas ni tildes. En **Plantillas** puedes buscar
+por nombre, contenido o página. En **Lotes recientes**, activa **Con error**
+para localizar los lotes que requieren revisión.
+
+Abre **Archivo → Configuración** o pulsa **⌘ + ,** en Mac. Elige una sección
+en la barra lateral. Por defecto, la app sigue el aspecto claro u oscuro del
+sistema, incluso si cambia con la app abierta. En **Edición**, pulsa una
+miniatura para fijar un tema o volver a **Seguir el sistema**.
+En **Datos y registro**, abre el **Registro de actividad** para buscar y
+filtrar por tipo. Selecciona una fila para leer el detalle completo.
+
+Pulsa el globo con el código de idioma de la barra superior, por ejemplo **ES**,
+para abrir el selector. El idioma actual aparece primero. Escribe el nombre en español,
+en inglés o en el propio idioma, o busca por código. Al bajar aparecen más
+opciones. La búsqueda abarca los 55 idiomas desde el principio. Para encontrar
+el armenio, escribe **armenio**, **Հայերեն** o **hy**. También hay croata,
+georgiano, islandés y serbio. Para árabe, hebreo, persa y urdu, los paneles se
 leen de derecha a izquierda y se mantienen las coordenadas del PDF.
 
 La aplicación recuerda el idioma. Puedes cambiarlo sin reiniciar ni perder
-el lote, las capas o el historial de deshacer. Los 47 idiomas añadidos a
+el lote, las capas o el historial de deshacer. Los 52 idiomas añadidos a
 español, inglés y portugués se identifican con **Traducción automática**.
 Puede haber expresiones imprecisas o mensajes técnicos en inglés o español.
 Las traducciones están incluidas en la app y funcionan sin conexión. El cambio
@@ -228,8 +255,12 @@ solo afecta a la interfaz. Tus PDF, plantillas y textos mantienen su contenido.
 ### Dibujar una firma y guardarla
 
 1. Pulsa **Dibujar firma** en el editor o abre **Sellos y firmas** desde la portada.
-2. Escribe con el ratón o con un lápiz digital. Puedes cambiar el color y el
-   grosor entre trazos y deshacer los últimos cambios.
+2. Usa la **Pluma** para variar el grosor con la dirección o el **Bolígrafo**
+   para mantenerlo uniforme con el ratón. Ambos admiten la presión de un lápiz
+   digital. El círculo multicolor permite elegir otra tinta. Pasa la goma por
+   un trazo para borrarlo entero. **Deshacer** lo recupera.
+   Bajo el lienzo puedes elegir papel liso, punteado o rayado. Las guías
+   no se guardan en la firma.
 3. Para firmar sobre un archivo, elige **PDF o imagen** o arrástralo al lienzo.
    **Documento** abre la página actual del PDF que ya tienes en el editor.
    Las flechas permiten cambiar de página. Usa la rueda para ampliar y
@@ -243,6 +274,40 @@ solo afecta a la interfaz. Tus PDF, plantillas y textos mantienen su contenido.
    biblioteca local. Con **Añadir al documento** se coloca como una capa nueva
    en la página actual. Si has dibujado sobre **Documento** y guardas solo
    la tinta, la capa aparece donde firmaste. El archivo original permanece intacto.
+
+**Firmar con el móvil**
+
+1. Conecta el ordenador y el teléfono a la misma red Wi-Fi de confianza.
+2. En la libreta elige el color y el grosor. Pulsa **Firmar con el móvil** y
+   escanea el QR con la cámara del teléfono. Si el sistema pregunta, permite
+   que la app reciba conexiones en la red local.
+3. Dibuja en el navegador con el dedo. Puedes girar el móvil o deshacer trazos.
+   Pulsa **Enviar firma** para verla en la libreta del ordenador. Puedes
+   deshacer la inserción completa, borrar trazos individuales y añadir otros
+   antes de guardar.
+
+Cada código admite un envío y caduca a los tres minutos. **Nuevo código** y
+**Cerrar** invalidan el anterior. El ordenador sirve la página por HTTP local
+y el navegador cifra los trazos con una clave del QR. Usa una red de confianza,
+evita las redes públicas y no compartas el código. Los PDF permanecen en el
+ordenador. Si la página no abre, comprueba los permisos de red, la interfaz
+seleccionada y que el router permita la comunicación entre dispositivos.
+
+**Estilos favoritos**
+
+Pulsa la estrella junto a **Favoritos** para guardar hasta cuatro combinaciones
+de pluma o bolígrafo, color y grosor. Toca una muestra para recuperarla. Pulsa
+otra vez la estrella para quitar la selección de los favoritos. Al abrir la
+libreta se recupera el último estilo utilizado.
+
+**Editar una firma guardada**
+
+Las firmas nuevas guardadas como **Solo tinta** conservan una copia editable
+de sus trazos junto al PNG. En **Sellos y firmas**, elige una y pulsa
+**Editar firma**. Usa la goma para quitar trazos y añade los que necesites.
+**Guardar copia** crea otra firma y conserva la original y las capas que ya
+la usan. Las imágenes importadas, las firmas antiguas y los recortes guardados
+con fondo se siguen utilizando como imágenes.
 
 ### Importar firmas de otras aplicaciones
 
@@ -466,8 +531,10 @@ carpeta. Para una instalación portable, define la variable de entorno
 
 ## Actualizaciones automáticas
 
-Abre **Configuración → Actualizaciones** para consultar la versión instalada,
-comprobar si hay una nueva o desactivar las comprobaciones al iniciar. Las
+Abre **Configuración → Actualizaciones** para consultar la versión instalada
+o desactivar las comprobaciones al iniciar. Pulsa **Comprobar ahora** para
+ver el progreso y el resultado en esa misma sección. Si la actualización
+queda lista con Configuración abierta, se instalará al cerrar la app. Las
 descargas desde [GitHub Releases](https://github.com/Capoeira-do-code/firma-masiva-pdfs/releases/latest)
 funcionan sin cuenta ni token. La aplicación verifica la descarga en segundo
 plano y espera al cierre si tienes trabajo abierto.
@@ -519,6 +586,14 @@ firma-masiva-pdfs/
 │       ├── language_dialog.py  selector de idioma con búsqueda
 │       ├── menus.py            barra de menús y acciones según el foco
 │       ├── tutorial.py         guía por tareas accesible con F1
+│       ├── window_chrome.py    cabecera integrada de macOS
+│       ├── template_dialog.py  gestión de plantillas
+│       ├── settings_dialog.py  preferencias y actualizaciones
+│       ├── settings_theme.py   selector visual del tema
+│       ├── history_dialog.py   consulta de lotes recientes
+│       ├── activity_dialog.py  registro de actividad e incidencias del lote
+│       ├── document_rows.py    filas y miniaturas de plantillas y lotes
+│       ├── controls.py         búsqueda e interruptores
 │       ├── signature_dialog.py previsualización y selección de firmas
 │       ├── ink_dialog.py       creación de firmas con vista previa
 │       ├── ink_canvas.py       trazos, presión, zoom y recorte
@@ -532,7 +607,7 @@ firma-masiva-pdfs/
 │       ├── controller.py       AppController: estado y operaciones
 │       ├── undo.py             deshacer por instantáneas
 │       ├── workers.py          hilos de renderizado, metadatos, updates y lote
-│       ├── dialogs.py          fondo blanco, registro, errores, plantillas…
+│       ├── dialogs.py          ajuste del fondo blanco y acceso a los diálogos
 │       ├── main_window.py      la ventana
 │       └── panels/             portada, documentos, elementos, inspector, página, salida, sellos, progreso
 ├── tests/                      más de 400 tests

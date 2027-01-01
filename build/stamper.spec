@@ -7,7 +7,7 @@ que preparan el icono y el entorno antes de llamar aquí.
 
 Se excluyen a mano muchos módulos de Qt porque el gancho de PySide6 incluye por
 defecto prácticamente todo el framework: QtWebEngine solo ya son mas de 150 MB.
-La aplicación necesita únicamente QtCore, QtGui, QtWidgets y QtSvg.
+La aplicación necesita únicamente QtCore, QtGui, QtWidgets, QtNetwork y QtSvg.
 
 Se compila en modo carpeta (``--onedir``) a propósito: un único ejecutable tiene
 que descomprimir 150 MB en una carpeta temporal en cada arranque, lo que añade
@@ -25,7 +25,7 @@ ONE_FILE = os.environ.get("STAMPER_ONEFILE", "") == "1"
 
 APP_NAME = "Firma Masiva PDF"
 EXE_NAME = "FirmaMasivaPDF"
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 
 # --- módulos de Qt y de la biblioteca estándar que no se usan --------------
 EXCLUDES = [
@@ -103,8 +103,10 @@ analysis = Analysis(
     binaries=[],
     datas=[(str(ROOT / "THIRD_PARTY_NOTICES.md"), "."),
            (str(ROOT / "stamper/ui/locales/*.json"), "stamper/ui/locales"),
-           (str(ROOT / "stamper/ui/assets/*.png"), "stamper/ui/assets")],
+           (str(ROOT / "stamper/ui/assets"), "stamper/ui/assets")],
     hiddenimports=[
+        # La extensión nativa de PyNaCl importa este módulo desde C.
+        "_cffi_backend",
         # PyMuPDF y Pillow se importan de forma dinamica en algunos puntos.
         "pymupdf", "PIL.Image", "PIL.ImageChops", "PIL.PngImagePlugin",
         "PIL.JpegImagePlugin", "PIL.WebPImagePlugin", "PIL.BmpImagePlugin",
@@ -198,6 +200,7 @@ if sys.platform == "darwin":
             "CFBundleShortVersionString": VERSION,
             "CFBundleVersion": VERSION,
             "NSHighResolutionCapable": True,
+            "NSLocalNetworkUsageDescription": "Recibir los trazos del móvil cuando eliges firmar con un código QR.",
             "NSRequiresAquaSystemAppearance": False,   # respeta el modo oscuro
             "LSMinimumSystemVersion": "11.0",
             "LSApplicationCategoryType": "public.app-category.productivity",
